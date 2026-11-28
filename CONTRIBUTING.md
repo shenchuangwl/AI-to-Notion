@@ -19,6 +19,8 @@ python3 -m venv .venv && .venv/bin/pip install -r skills/notion-project-sync/kit
 python3 tools/build_zip.py --check    # Skill 规范检查（frontmatter、点文件、缺文件、密钥 / 本机路径）
 ```
 
+CI 会在 Python 3.10–3.13 上跑同样的检查。
+
 
 ## 约定
 

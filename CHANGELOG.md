@@ -2,6 +2,11 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+- GitHub Actions CI：Python 3.10–3.13 上运行规范检查和离线测试，并上传打包好的 zip。
+
 ## [1.0.0] - 2026-11-29
 
 首个公开版本。

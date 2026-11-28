@@ -1,5 +1,6 @@
 # AI-to-Notion · notion-project-sync
 
+[![CI](https://github.com/shenchuangwl/AI-to-Notion/actions/workflows/ci.yml/badge.svg)](https://github.com/shenchuangwl/AI-to-Notion/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 把 **Claude Code** 里的开发问答、需求 / 问题 / 决策记录和整理好的文档，自动写成 **Notion 普通页面**（不用数据库），方便 Notion 再同步到 Obsidian，也方便以后交给 AI 阅读。
@@ -81,7 +82,7 @@ AI-to-Notion/
 ├── examples/                         # 记录、完整记录文档、配置文件示例
 ├── tests/                            # 离线测试（不访问网络和 Notion）
 ├── tools/build_zip.py                # 规范检查 + 打包 claude.ai 上传用的 zip
-├── .github/                          # Issue / PR 模板
+├── .github/                          # CI、Issue / PR 模板
 ├── CHANGELOG.md  CONTRIBUTING.md  SECURITY.md  LICENSE
 └── README.md
 ```
