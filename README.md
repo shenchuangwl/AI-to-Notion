@@ -113,7 +113,7 @@ cp -r AI-to-Notion/skills/notion-project-sync ~/.claude/skills/
 
 **B. 上传到 claude.ai 账户（多台电脑共用）**
 
-1. 下载 [Releases](https://github.com/shenchuangwl/AI-to-Notion/releases) 里的 `notion-project-sync.zip`。也可以自己打包：在仓库里运行 `python3 tools/build_zip.py`，生成 `dist/notion-project-sync.zip`。
+1. 在仓库里运行 `python3 tools/build_zip.py`，生成 `dist/notion-project-sync.zip`。如果 [Releases](https://github.com/shenchuangwl/AI-to-Notion/releases) 里已经有这个文件，也可以直接下载。
 2. claude.ai →「Customize → Skills」→ `+` →「Create skill」→「Upload a skill」，选这个 zip。如果已经上传过旧版本，先删掉旧的再上传。
 3. 用同一个 claude.ai 账户登录的 Claude Code 会把它同步到 `~/.claude/skills/synced/`，名字是 `anthropic-skills:notion-project-sync`。
 
