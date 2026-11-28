@@ -1,0 +1,6 @@
+{
+  "Bug修复": ["报错", "traceback", "exception", "bug", "修复", "error"],
+  "部署运维": ["docker", "systemd", "部署", "nginx", "cron"],
+  "支付": ["支付", "退款", "订单", "payment"],
+  "Notion": ["notion"]
+}

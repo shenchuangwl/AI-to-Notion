@@ -1,0 +1,24 @@
+# 构建产物
+dist/
+*.zip
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+# 本机配置与运行数据（不要提交）
+.env
+config.env
+tags.json
+!examples/tags.json
+!examples/config.env
+RECORD_PROMPT.md
+docs/qa-logs/
+docs/req-logs/
+.notion_sync.json
+.claude/settings.local.json.bak
+.claude/settings.local.json
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
