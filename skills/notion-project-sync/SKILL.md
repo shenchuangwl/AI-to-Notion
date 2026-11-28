@@ -1,0 +1,98 @@
+---
+name: notion-project-sync
+license: Apache-2.0
+description: Use when 用户要把 Claude Code 项目里的问答、需求 / 问题 / 决策记录或整理好的文档保存、同步、归档到 Notion（Notion 会再同步到 Obsidian），要在一个新项目里开启 Notion 问答自动归档，或说「存一下问答」「同步到 Notion」「记一下这个需求 / 问题」「完整保存这次对话」「按 Hermes 范式保存」时。
+---
+
+# notion-project-sync：Claude Code 项目 → Notion 普通页面
+
+本机脚本负责写 Notion。密钥放在 `tools/qa_export/.env`，AI 不接触；Notion 里只用普通页面，不用数据库。
+
+## 必守规则
+
+1. **只用普通页面**：不建数据库，也不建视图（项目负责人定的，Notion 会同步到 Obsidian，普通页面更简洁）。
+2. **不碰密钥和原始记录**：不读、不显示 `tools/qa_export/.env`；`~/.claude/projects/` 下的会话记录只交给脚本处理，不要打开。
+3. **只用本地脚本写**：脚本可用时只用它写 Notion，不用 curl，也不用 Notion MCP 直接写。
+4. **一次性的批量写入先预览**：补传历史、写完整记录文档、重建页面、往已有页面插内容，都先 `--dry-run`，用户确认后再写。`--retitle` 没有预览，用之前先告诉用户：它只改脚本自动起的标题。会话结束时的自动归档，以及项目 CLAUDE.md 约定里的自动记录，已经得到授权，不用每次确认。
+5. **不编造**：只写确认过的事实，分清已执行、未执行和建议；时间只用可靠来源，拿不准就写「时间未知」。
+6. **目标打不开就停下**：遇到 404 / 403，说明原因和办法（见「常见错误」），不要改写到别的位置。
+7. **失败如实说**：照实转述脚本给出的原因，不绕过权限或接口限制。
+
+## 第 1 步：当前项目装没装
+
+先检查 `tools/qa_export/qa_to_notion.py` 在不在：
+- 在：直接看「日常用法」，命令以项目 CLAUDE.md 里写的绝对路径为准。
+- 不在：按下一节安装。
+
+## 安装到当前项目（或升级）
+
+`<Skill 目录>` 是加载本 Skill 时给出的 Base directory（本机为 `~/.claude/skills/notion-project-sync`）：
+
+```bash
+python3 <Skill 目录>/scripts/setup_project.py <项目目录> \
+  --env-from <已配好的项目>/tools/qa_export/.env      # 本机已有项目配好时用
+  # --parent <「问答汇总」页面链接>                      # 想用另一个页面时加
+```
+
+- **凭据**：本机已有配好的项目时，用 `--env-from` 复制。脚本只在文件之间复制密钥，不会显示。没有配好的项目时，请用户自己在 `<项目>/tools/qa_export/.env` 填 `NOTION_TOKEN` 和 `NOTION_PARENT_PAGE_ID`，并在该 Notion 页面的 ··· → Connections 里加上这个集成。
+- **父页面**：不加 `--parent` 时沿用来源项目的「问答汇总」，编号接着往下排。
+- **记录配置**：用 `--scope-text`（记录范围，如「web/ 子目录」）、`--modules`（如「前端、后端、测试」）、`--dir-title` 设置；不需要记录时用 `--no-records`。装好后也可以改 `tools/qa_export/config.env`，并在 `RECORD_PROMPT.md` 的「什么时候记录」一节补上本项目的判断依据。
+- **装完之后**：
+  1. 转述检查结果。
+  2. 历史会话先用 `qa_to_notion.py --dry-run` 报「待上传」的轮数，用户同意后再补传。
+  3. 提醒用户重新加载窗口（VS Code：Developer: Reload Window）。hook、`/save-qa`、`/save-req` 和 CLAUDE.md 约定从新会话开始生效。
+- **升级**：再运行一次同一条命令。只更新代码文件，`.env`、`config.env`、记录约定都不动。
+
+## 日常用法（`PY=tools/qa_export/.venv/bin/python`）
+
+| 要做的事 | 做法 |
+|---|---|
+| 问答归档 | 自动：会话结束时由 hook 写入「问答汇总 / N. 主题」。想马上同步并起标题：`/save-qa [标题]` |
+| 需求 / 问题 / 决策记录 | 按 CLAUDE.md 引入的记录约定，在最终回答**之前**调用 `record_to_notion.py`（先 `--find` 查重）；手动整理：`/save-req` |
+| 完整记录文档 | 见下一节 |
+| 检查连接 | `$PY tools/qa_export/qa_to_notion.py --check`，`$PY tools/qa_export/record_to_notion.py --check` |
+| 重建、改标题 | `qa_to_notion.py --rebuild-stale`、`--rebuild-all`、`--retitle`，用前先确认。含手动内容的页面、别的项目的页面会被跳过 |
+
+## 完整记录文档（Hermes 两段式）
+
+用户要「完整保存这次对话」「按 Hermes 范式保存」或要一份技术排查记录时：
+
+1. 用户给了模板页：先读模板，按它的结构写；读不到就告诉用户，改用下面的结构。
+2. 在 scratchpad 里写 Markdown：
+   - **标题**：`# {主题}：实现过程、完整记录与 Skill 范式`
+   - **开头**：元数据，包括类型、标签、一句话摘要、日期。
+   - **上半部分**：问题背景 → 用户原始提示词（用代码块保留原文）→ 初始诊断 → 日志与现状 → 根因（分开写事实、推断、结论）→ 方案决策 → 执行过程（按时间顺序）→ 验证结果（量化）。
+   - **下半部分**：完整命令或脚本（破坏性操作标明风险）→ AI 的最终解答 → 可复用的 Skill 或标准范式（用户要求时才写）。
+3. 先运行 `$PY tools/qa_export/doc_to_notion.py --file DOC.md --parent <页面> --dry-run`，把预览给用户看；确认后去掉 `--dry-run` 再写。要写进已有页面，用 `--page <页面>`，加 `--top` 插到页首。
+
+## 没有本地脚本时（claude.ai 网页版等）
+
+改用 Notion 连接器，按同样的普通页面格式写：
+
+```
+（空段落 ×3）
+——————（50 个「—」）
+《问题一》：
+——————（50 个「—」）
+（空段落）问题原文（空段落 ×3）
+## ***#  Claude-<模型名>***          ← 二级标题，粗斜体
+（空段落 ×2）最终回答（空段落 ×3）
+——————（50 个「—」）
+```
+
+连接器和本机集成是两套授权。连接器按登录用户本人的权限访问，但一次只连**一个工作区**（连接时选定）；页面 ··· → Connections 菜单只对 API 集成有效，对连接器不起作用。页面不在连接器所连的工作区时会返回 404，这时要么在 claude.ai「Customize → Connectors → Notion」断开后重新连接并选对工作区，要么改用本地脚本。这条路径没在本机验证过，写入前必须先预览、得到确认。
+
+## 常见错误
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| 404 object_not_found（本地脚本） | 页面没共享给本机集成，或不在集成所属的工作区 | 在页面 ··· → Connections 加上该集成；集成只能访问创建它的那个工作区 |
+| 404 object_not_found（Notion 连接器） | 页面不在连接器所连的工作区 | 在 claude.ai 断开 Notion 连接器后重新连接并选对工作区；或改用本地脚本 |
+| unauthorized（密钥无效） | `NOTION_TOKEN` 填错或已重新生成 | 请用户在 Notion 集成管理页面重新复制密钥，填进 `.env` |
+| 403 restricted_resource | 没有编辑权限 | 换一个有权限的页面 |
+| 「Notion 未配置完整」 | `.env` 没填 | 请用户填写，或用 `--env-from` 复制 |
+| 会话结束后没有归档 | 没重新加载窗口，或 VS Code 被强制关闭 | 重新加载窗口；运行 `/save-qa` 补齐；日志在 `~/.claude/qa_notion.log` |
+| 「记录未保存，请修改后重试」 | 字段不合格 | 按提示改正，重试一次 |
+| 「已暂存」 | Notion 暂时不可用 | 恢复后运行 `record_to_notion.py --flush` |
+
+工具包说明（页面格式、全部命令、配置项）见 `kit/README.md`。

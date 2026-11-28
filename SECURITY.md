@@ -1,0 +1,16 @@
+# 安全策略
+
+## 报告漏洞
+
+请**不要**在公开的 Issue 里报告安全问题。请用 GitHub 的 [Private vulnerability reporting](https://github.com/shenchuangwl/AI-to-Notion/security/advisories/new) 私下提交，写明影响范围和复现步骤。
+
+## 设计上的安全边界
+
+- Notion 密钥只保存在项目的 `tools/qa_export/.env`（权限 600）。约定要求 AI 不读取这个文件，安装时还会写入 `Read(**/tools/qa_export/.env)` 拒绝规则。拒绝规则挡得住 Read 工具和点名读取这个文件的命令，挡不住 `grep -r` 这类不点名的命令，也挡不住自己去打开文件的脚本；需要强制隔离时，请开启 Claude Code 的沙箱（sandbox）。
+- 会话原始记录（`~/.claude/projects/**/*.jsonl`）只由脚本解析，安装时会写入对应的 Read 拒绝规则。
+- 写入 Notion 和本地副本前会自动打码（规则见 `kit/qa_to_notion.py` 的 `SECRET_PATTERNS`）。打码只是兜底，不能代替「不要把密钥贴进对话」。
+- 本地副本 `docs/qa-logs/`、`docs/req-logs/` 和工具目录会被加入 `.gitignore`。提交前请确认没有把它们加进仓库。
+
+## 如果密钥泄露了
+
+在 Notion 集成管理页面重新生成密钥（或删掉这个集成），然后更新每个项目的 `tools/qa_export/.env`。
