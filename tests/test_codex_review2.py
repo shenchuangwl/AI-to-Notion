@@ -15,6 +15,7 @@ CLAUDE = tmp / "claude-home"
 os.environ.update(CLAUDE_CONFIG_DIR=str(CLAUDE), CODEX_HOME=str(CODEX), QA_AGENTS="claude,codex")
 sys.path.insert(0, str(SKILL / "kit"))
 import qa_to_notion as qa  # noqa: E402
+import install as inst  # noqa: E402  只用 rule_path / show_path 算预期的路径写法
 
 PROJ = tmp / "proj"
 PROJ.mkdir()
@@ -161,14 +162,18 @@ else:
 
     # 旧版本写的 CLAUDE.md / RECORD_PROMPT.md 没提 Codex：提醒补上；自定义 CODEX_HOME 也写进禁读规则
     p7 = tmp / "p7"
-    install(p7)
+    out = install(p7, "--agent", "claude,codex")
+    assert "旧版本" not in out, out  # 新装的文件已经写了真实目录，不该提醒
+    shown = inst.show_path(CODEX)
     for f in (p7 / "CLAUDE.md", kit_in(p7) / "RECORD_PROMPT.md"):
-        f.write_text(f.read_text(encoding="utf-8").replace(".codex/", ".xx/"), encoding="utf-8")
+        f.write_text(f.read_text(encoding="utf-8").replace(f"{shown}/", "~/.xx/"), encoding="utf-8")
     out = install(p7, "--agent", "claude,codex")
     assert "CLAUDE.md 里的问答归档约定是旧版本写的" in out and "RECORD_PROMPT.md 是旧版本生成的" in out, out
     deny = json.loads((p7 / ".claude" / "settings.local.json").read_text(encoding="utf-8"))["permissions"]["deny"]
-    assert f"Read(/{CODEX.resolve().as_posix()}/sessions/**)" in deny and "Read(~/.codex/sessions/**)" in deny, deny  # 绝对路径写成 //…
-    assert f"Read(/{(CLAUDE / 'projects').resolve().as_posix()}/**/*.jsonl)" in deny, deny  # CLAUDE_CONFIG_DIR 下的会话记录
+    assert f"Read({inst.rule_path(CODEX)}/sessions/**)" in deny and "Read(~/.codex/sessions/**)" in deny, deny  # 家目录外写成 //…
+    assert f"Read({inst.rule_path(CLAUDE / 'projects')}/**/*.jsonl)" in deny, deny  # CLAUDE_CONFIG_DIR 下的会话记录
+    for cmd in ("save-qa.md", "save-req.md"):
+        assert f"{inst.show_path(CLAUDE)}/projects/" in (p7 / ".claude" / "commands" / cmd).read_text(encoding="utf-8"), cmd
 
     # --scope user：不改项目的 QA_AGENTS，全局 hook 写死 --agents claude
     p8 = tmp / "p8"
@@ -186,6 +191,16 @@ ide = write("ide", [meta("ide"), ev("task_started"),
                     ev("task_complete", last_agent_message="因为循环里查数据库。"),
                     ev("task_started"), user("# Context from my IDE setup:\n## Active file: /x/only.py\n"), ev("task_complete", last_agent_message="x")])
 assert qa_of(ide) == [("这个函数为什么慢？", "因为循环里查数据库。")], qa_of(ide)
+cli = write("cli", [meta("cli"), ev("task_started"), user("背景：接口很慢\n## My request:\n帮我优化"), ev("task_complete", last_agent_message="好")])
+assert qa_of(cli) == [("背景：接口很慢\n## My request:\n帮我优化", "好")], qa_of(cli)  # 普通提问里的同名标题不截
+interim = write("interim", [meta("interim"), ev("task_started"), user("改一下"),
+                            item("AgentMessage", content=[{"type": "Text", "text": "先改了 a.py"}], phase="final_answer"),
+                            ev("turn_aborted"), ev("task_started"), ev("task_complete", last_agent_message="a.py 和 b.py 都改好了")])
+assert qa_of(interim) == [("改一下", "a.py 和 b.py 都改好了")], qa_of(interim)  # 续跑的最终回答优先于中断前的中间回复
+aborted_only = write("ab", [meta("ab"), ev("task_started"), user("问"),
+                            item("AgentMessage", content=[{"type": "Text", "text": "中间回复"}], phase="final_answer"), ev("turn_aborted"),
+                            ev("task_started"), user("下一问"), ev("task_complete", last_agent_message="下一答")])
+assert qa_of(aborted_only) == [("问", "中间回复"), ("下一问", "下一答")], qa_of(aborted_only)
 state = CLAUDE / "qa_notion_state.json"
 state.write_text("{坏了", encoding="utf-8")
 r = subprocess.run([sys.executable, "-B", str(SKILL / "kit" / "qa_to_notion.py"), "--project", str(PROJ), "--dry-run"],

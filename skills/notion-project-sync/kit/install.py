@@ -368,14 +368,15 @@ def warn_old_conventions(agents: list[str], records: bool):
     """旧版本写的 CLAUDE.md 一节、RECORD_PROMPT.md 不会被覆盖：用了 Codex 时提醒补上它的会话记录目录。"""
     if "codex" not in agents:
         return
+    mentions = lambda t: ".codex/" in t or f"{CODEX_SHOW}/sessions/" in t  # 默认目录或真实目录都算提到了
     md = PROJECT_ROOT / "CLAUDE.md"
     if "claude" in agents and md.exists():
         t = md.read_text(encoding="utf-8", errors="replace")
-        if "<!-- qa-notion-archive -->" in t and ".codex/" not in t:
+        if "<!-- qa-notion-archive -->" in t and not mentions(t):
             print("! CLAUDE.md 里的问答归档约定是旧版本写的，没有提到 Codex 的会话记录：请在「会话原始记录文件」那一句补上"
                   f"「{CODEX_SHOW}/sessions/、{CODEX_SHOW}/archived_sessions/」（Claude Code 的禁读规则已经加上）")
     rp = HERE / cfg("REQ_PROMPT_FILE", "RECORD_PROMPT.md")
-    if records and rp.exists() and ".codex/" not in rp.read_text(encoding="utf-8", errors="replace"):
+    if records and rp.exists() and not mentions(rp.read_text(encoding="utf-8", errors="replace")):
         print(f"! {rp.name} 是旧版本生成的，「禁止」一条没有提到 Codex 的会话记录：请补上 {CODEX_SHOW}/sessions/、{CODEX_SHOW}/archived_sessions/")
 
 

@@ -68,7 +68,7 @@ AI 在对话中 ──按 CLAUDE.md / AGENTS.md 约定──▶ tools/qa_export/
 用户要完整记录 ─────────────────────────────▶ tools/qa_export/doc_to_notion.py    → 指定页面下的新页面（先 --dry-run 预览）
 ```
 
-脚本通过 Notion REST API（固定版本 `2022-06-28`）和你自己创建的 Notion **内部集成**写入。不依赖 Notion MCP，也不依赖 Claude 的 Notion 连接器。Codex 的会话按每轮的用户消息和 `task_complete` 里的最终回答整理，子代理的会话、Codex 被别的程序当作 MCP 服务调用时的会话（提问来自那个程序，不是用户）不归档，详见 [docs/how-it-works.md](docs/how-it-works.md)。
+脚本通过 Notion REST API（固定版本 `2022-06-28`）和你自己创建的 Notion **内部集成**写入。不依赖 Notion MCP，也不依赖 Claude 的 Notion 连接器。Codex 的会话按每轮的用户消息和 `task_complete` 里的最终回答整理（被中断且没续跑的一轮，用已给出的最后一条非过程说明的回复），子代理的会话、Codex 被别的程序当作 MCP 服务调用时的会话（提问来自那个程序，不是用户）不归档，详见 [docs/how-it-works.md](docs/how-it-works.md)。
 
 ## 目录结构
 

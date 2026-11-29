@@ -317,10 +317,10 @@ IDE_REQUEST = re.compile(r"^## My request(?: for Codex)?:[ \t]*$", re.M)
 
 
 def strip_ide_context(text: str) -> str:
+    if not text.lstrip().startswith(IDE_CONTEXT_HEAD):
+        return text  # 普通提问（哪怕里面有「## My request:」这样的标题）原样保留
     marks = list(IDE_REQUEST.finditer(text))
-    if marks:
-        return text[marks[-1].end():].strip()
-    return "" if text.lstrip().startswith(IDE_CONTEXT_HEAD) else text  # 只有上下文、找不到提问：不导出
+    return text[marks[-1].end():].strip() if marks else ""  # 只有上下文、找不到提问：不导出
 # 旧版本 Codex 会把 AGENTS.md 内容、环境信息也记成 user_message；新版本的 UserMessage 条目里一般没有，以防万一都跳过
 CODEX_INJECTED = ("<environment_context>", "<user_instructions>", "# AGENTS.md instructions")
 
@@ -328,7 +328,10 @@ CODEX_INJECTED = ("<environment_context>", "<user_instructions>", "# AGENTS.md i
 def parse_codex(path: Path, full: bool = False) -> dict:
     """Codex 会话（rollout-*.jsonl）。OpenAI 说明这个格式不是稳定接口，所以只取最可靠的几样：
     每轮的用户消息（UserMessage）、task_complete 里的最终回答、FileChange 里的文件、turn_context 里的模型；
-    认不出、类型不对的行一律跳过。没有 task_complete 的轮次（进行中 / 被中断且没给出最终回答）下次再同步。"""
+    认不出、类型不对的行一律跳过。
+    - 进行中的轮次（还没有 task_complete）：这次不导出，下次再同步。
+    - 被中断（turn_aborted）：之后没等新提问就续跑的，用续跑的最终回答；没续跑的，用已经给出的最后一条
+      非过程说明的回复，没有这样的回复就不导出。"""
     rows = []
     with open(path, encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -393,8 +396,8 @@ def parse_codex(path: Path, full: bool = False) -> dict:
         ptype, it = p.get("type"), item(e)
         if ptype == "task_started":
             fresh = True
-            if cur is not None and cur["aborted"] and not cur["a"] and sg not in seg_asked:
-                cur["done"] = False  # 被中断后没等新提问就接着做（续跑）：回答仍算这一轮的
+            if cur is not None and cur["aborted"] and sg not in seg_asked:
+                cur["done"] = False  # 被中断后没等新提问就接着做（续跑）：续跑给出的最终回答仍算这一轮的
             continue
         if ptype in ("task_complete", "turn_aborted"):
             if cur is not None and not cur["done"]:
