@@ -53,19 +53,21 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent <claude|c
 - **安装方式**：
   - 不写 `--layout` 时，`<中央目录>/projects/` 存在就集中安装，否则按项目安装。
   - 已按项目安装的项目，加 `--layout shared` 迁移到集中安装：配置和密钥搬过去，项目里的路径改写好，`tools/qa_export` 删掉，改动前的文件备份在配置目录的 `migration-backup/`。
-  - 先用 `--dry-run` 看计划，用户确认后再执行。
+  - 先用 `--dry-run` 看计划，用户确认后再执行。迁移的那个会话里已经加载的 CLAUDE.md / AGENTS.md 还是旧路径：本会话剩下的操作改用 `--status` 给出的新命令，并提醒用户重新加载窗口后，在新会话里说一次「存一下问答」，把这个会话补齐。
+  - 集中安装要求运行的是中央目录里那一份 Skill（`~/.claude/skills/`、`~/.agents/skills/` 里放指向它的软链接）。`--status` 提示「不是用这一份 Skill 装的」时，改用它给出的那条 `setup_project.py` 命令。
+  - `--list` 列出所有集中安装的项目。项目移动或改名后，在新位置重新运行一次安装命令，路径会自动更新。
 - **凭据**：本机已有配好的项目时，用 `--env-from` 复制。脚本只在文件之间复制密钥，不会显示。没有配好的项目时，请用户自己在配置目录的 `.env` 里填 `NOTION_TOKEN` 和 `NOTION_PARENT_PAGE_ID`（安装输出里有路径），并在该 Notion 页面的 ··· → Connections 里加上这个集成。
 - **父页面**：不加 `--parent` 时沿用来源项目的「问答汇总」，编号接着往下排。
 - **记录配置**：用 `--scope-text`（记录范围，如「web/ 子目录」）、`--modules`（如「前端、后端、测试」）、`--dir-title` 设置；不需要记录时用 `--no-records`。装好后也可以改配置目录里的 `config.env`，并在 `RECORD_PROMPT.md` 的「什么时候记录」一节补上本项目的判断依据。集中安装时，记录约定的原文会写进项目的 CLAUDE.md（Claude Code 无界面运行时不加载项目外的 `@` 引入），所以改完约定要再运行一次安装命令，CLAUDE.md 里那一节才会更新。
-- **沙箱**：安装和写 Notion 都要联网（PyPI、api.notion.com），还会写 `~/.claude/` 下的归档状态文件。Codex 等工具的沙箱默认不允许时，请用户批准在沙箱外运行。
+- **沙箱**：安装和写 Notion 都要联网（PyPI、api.notion.com），还会写 `~/.claude/` 下的归档状态文件；集中安装时还会写项目外的 `<中央目录>`（配置目录和 `.venv`）。Codex 等工具的沙箱默认不允许时，请用户批准在沙箱外运行。
 - **装完之后**：
   1. 转述检查结果。
-  2. Claude Code / Codex：历史会话先用 `qa_to_notion.py --dry-run` 报「待上传」的轮数，用户同意后再补传。
+  2. Claude Code / Codex：历史会话先用 `<问答命令> --dry-run` 报「待上传」的轮数，用户同意后再补传。
   3. 告诉用户怎样生效（都从新会话开始）：
      - Claude Code：重新加载窗口（VS Code：Developer: Reload Window）。
      - Codex：两步信任，缺一步 hook 都不会运行。① 信任项目：第一次在这个项目里打开 Codex 时答应信任提示（非交互运行用 `codex exec --trust`）；② 运行 `/hooks`，审核并信任 `qa_to_notion.py --hook` 这个 SessionEnd hook。Codex 在会话开始时加载 hook，所以安装所在的这个会话不会被自动归档：在之后的新会话里说一次「存一下问答」就会补上（在安装的那个会话里说，只能补上已经结束的轮次）。
      - 其他工具：约定写在 AGENTS.md；工具不读 AGENTS.md 时，请用户把那一节复制到它读取的说明文件里。
-- **升级**：集中安装时，在 `<中央目录>` 里 `git pull` 就升级了所有项目；之后对每个项目再运行一次安装命令，同步 hook 和约定。按项目安装时，再运行一次同一条命令：覆盖工具包代码；`.env`、`RECORD_PROMPT.md`、CLAUDE.md 里已有的一节不动；`config.env` 只补新配置项（`--agent` 会改 `QA_AGENTS`）；AGENTS.md 里带标记的一节按新版本更新。
+- **升级**：集中安装时，在 `<中央目录>` 里 `git pull` 就升级了所有项目的代码；之后对每个项目再运行一次安装命令，同步 hook、命令和 CLAUDE.md 里的记录约定（CLAUDE.md 里已有的其他节、`RECORD_PROMPT.md` 本身不会被改）。按项目安装时，再运行一次同一条命令：覆盖工具包代码；`.env`、`RECORD_PROMPT.md`、CLAUDE.md 里已有的一节不动；`config.env` 只补新配置项（`--agent` 会改 `QA_AGENTS`）；AGENTS.md 里带标记的一节按新版本更新。
 - **Python**：需要 3.10 或更新。`python3 --version` 低于 3.10（例如 macOS 自带的 3.9）时，改用 `python3.12` 之类的命令运行安装脚本。
 
 ## 日常用法
@@ -123,6 +125,6 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent <claude|c
 | Codex 升级后解析出的轮数变少 | Codex 的会话记录格式不是稳定接口 | 用 `--dry-run` 看轮数，如实告诉用户，并建议到仓库提 Issue（附 Codex 版本号） |
 | 脚本报网络错误，或写不了 `~/.claude/` | 沙箱不允许联网或写这个目录 | 请用户批准在沙箱外运行这条命令 |
 | 「记录未保存，请修改后重试」 | 字段不合格 | 按提示改正，重试一次 |
-| 「已暂存」 | Notion 暂时不可用 | 恢复后运行 `record_to_notion.py --flush` |
+| 「已暂存」 | Notion 暂时不可用 | 恢复后运行 `<记录命令> --flush` |
 
 工具包说明（页面格式、全部命令、配置项）见 `kit/README.md`。

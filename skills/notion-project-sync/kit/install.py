@@ -60,7 +60,8 @@ def rule_path(p: Path) -> str:
 
 
 DENY_RULE = "Read(~/.claude/projects/**/*.jsonl)"  # 只挡会话原始记录，不挡同目录下的 memory/
-DENY_ENV = f"Read({rule_path(HERE)}/.env)" if SHARED else "Read(**/tools/qa_export/.env)"  # 密钥文件：AI 不读
+# 密钥文件：AI 不读。集中安装时挡住中央目录下所有项目的 .env（不只是本项目的）
+DENY_ENV = f"Read({rule_path(HERE.parent)}/**/.env)" if SHARED else "Read(**/tools/qa_export/.env)"
 KIT_SHOW = show_path(HERE) if SHARED else "tools/qa_export"   # 说明文字里写的配置目录
 KIT_IMPORT = HERE.as_posix() if SHARED else "tools/qa_export"  # CLAUDE.md 里 @ 引入记录约定用的路径
 CODEX_SHOW = show_path(qa.CODEX_HOME) if os.environ.get("CODEX_HOME") else "~/.codex"          # 说明文字里写的目录
@@ -282,20 +283,36 @@ def read_hooks_json(path: Path, need_permissions: bool = False) -> dict | None:
     return data
 
 
+def hook_needs_update(cmd: str) -> bool:
+    """已有的 hook 命令要不要改：脚本路径不存在了、按项目安装的旧路径（迁移后）、--home 不是这个配置目录。
+    其他情况保留原命令（可能是用户手改过的）。"""
+    m = re.search(r'("[^"]*qa_to_notion\.py"|\S*qa_to_notion\.py)', cmd)
+    script = m.group(1).strip('"') if m else ""
+    home = re.search(r'--home\s+("([^"]+)"|(\S+))', cmd)
+    home = (home.group(2) or home.group(3)) if home else ""
+    if not script or not Path(script).exists():
+        return True
+    if SHARED:
+        return "tools/qa_export" in script or not home or Path(home).expanduser().resolve() != HERE
+    return bool(home)
+
+
 def upsert_hook(groups: list, command: str, timeout: int) -> str:
-    """有我们的 hook（命令里有 qa_to_notion.py）就把命令改成这次的（例如迁移到集中安装后路径变了）；没有就加一个。"""
+    """有我们的 hook（命令里有 qa_to_notion.py）：需要时改成这次的命令；没有就加一个。"""
     for g in groups:
         for h in g.get("hooks", []):
             if isinstance(h, dict) and "qa_to_notion.py" in str(h.get("command", "")):
                 if h.get("command") == command:
                     return "不变"
+                if not hook_needs_update(str(h.get("command", ""))):
+                    return "保留原命令"
                 h["command"] = command
                 return "已更新命令"
     groups.append({"hooks": [{"type": "command", "command": command, "timeout": timeout}]})
     return "已加入"
 
 
-def ensure_settings(path: Path, agents=("claude",), hook_args: str = "--hook"):
+def ensure_settings(path: Path, agents=("claude",), hook_args: str = "--hook", project_scope: bool = True):
     path.parent.mkdir(parents=True, exist_ok=True)
     data = read_hooks_json(path, need_permissions=True)
     if data is None:
@@ -305,7 +322,7 @@ def ensure_settings(path: Path, agents=("claude",), hook_args: str = "--hook"):
     hooks = data.setdefault("hooks", {}).setdefault("SessionEnd", [])
     how = upsert_hook(hooks, f"{CMD} {hook_args}", 30)
     deny = data.setdefault("permissions", {}).setdefault("deny", [])
-    if SHARED and not (PROJECT_ROOT / "tools" / "qa_export").exists() and "Read(**/tools/qa_export/.env)" in deny:
+    if project_scope and SHARED and "Read(**/tools/qa_export/.env)" in deny:
         deny.remove("Read(**/tools/qa_export/.env)")  # 按项目安装时的规则，迁移后用不到了
     for rule in claude_deny_rules() + (DENY_ENV,) + (codex_deny_rules() if "codex" in agents else ()):
         if rule not in deny:
@@ -352,7 +369,9 @@ def agents_md_block(agents: list[str], records: bool) -> str:
                   "用户说「记一下」「整理需求记录」时也按这个约定。"]
     lines += ["- 完整记录文档、检查连接等其他用法见 notion-project-sync Skill。",
               f"- 不要读取或显示 `{KIT_SHOW}/.env`；会话原始记录（`{CLAUDE_SHOW}/projects/`、`{CODEX_SHOW}/sessions/`、`{CODEX_SHOW}/archived_sessions/` 下的 `.jsonl`）只交给脚本处理，不要打开。",
-              f"- 这些脚本要访问 `api.notion.com`，还会写 `{CLAUDE_SHOW}/` 下的归档状态文件：沙箱不允许联网或写这个目录时，向用户申请在沙箱外运行。",
+              f"- 这些脚本要访问 `api.notion.com`，还会写 `{CLAUDE_SHOW}/` 下的归档状态文件"
+              + (f"和配置目录 `{KIT_SHOW}`（集中安装，在项目外）" if SHARED else "")
+              + "：沙箱不允许联网或写这些位置时，向用户申请在沙箱外运行。",
               AGENTS_END]
     return "\n".join(lines)
 
@@ -424,13 +443,22 @@ def prompt_block(name: str) -> str:
 
 def sync_prompt_blocks(text: str) -> str:
     """集中安装：记录约定放在项目外，Claude Code 无界面运行时不加载项目外的 @ 引入。
-    所以把「@<配置目录>/<文件>」换成带标记的原文，已有的带标记原文按文件重新生成。"""
+    所以把「@<配置目录>/<文件>」换成带标记的原文，已有的带标记原文按文件重新生成。
+    标记不成对（被手动删改过）时不动这个文件，免得删掉手写的内容。"""
     if not SHARED:
         return text
-    pat = re.compile(r"^@(?:tools/qa_export|" + re.escape(HERE.as_posix()) + r")/(\S+)[ \t]*$", re.M)
-    text = pat.sub(lambda m: prompt_block(m.group(1)), text)
-    blocks = re.compile(re.escape(PROMPT_BEGIN) + r" file=(\S+?)：.*?" + re.escape(PROMPT_END), re.S)
-    return blocks.sub(lambda m: prompt_block(m.group(1)), text)
+    if text.count(PROMPT_BEGIN) != text.count(PROMPT_END):
+        print(f"! CLAUDE.md 里的 {PROMPT_BEGIN} / {PROMPT_END} 标记不成对，没有同步记录约定。请手动整理后重新运行")
+        return text
+    at_line = re.compile(r"^@(?:tools/qa_export|" + re.escape(HERE.as_posix()) + r")/(\S+)[ \t]*$", re.M)
+    block = re.compile(re.escape(PROMPT_BEGIN) + r" file=([^\s：]+)：[^\n]*\n.*?" + re.escape(PROMPT_END), re.S)
+    out, pos = [], 0
+    for m in block.finditer(text):
+        out.append(at_line.sub(lambda x: prompt_block(x.group(1)), text[pos:m.start()]))  # 块外：@ 行换成原文
+        out.append(prompt_block(m.group(1)))                                               # 块内：按文件重新生成
+        pos = m.end()
+    out.append(at_line.sub(lambda x: prompt_block(x.group(1)), text[pos:]))
+    return "".join(out)
 
 
 def ensure_claude_md(path: Path, snippets=SNIPPETS):
@@ -492,7 +520,7 @@ def ensure_gitignore(agents=("claude",)):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="安装 AI 编程工具的问答 / 记录 → Notion")
+    ap = argparse.ArgumentParser(description="安装 AI 编程工具的问答 / 记录 → Notion", allow_abbrev=False)
     ap.add_argument("--agent", default="", help="用哪些工具：claude / codex / other，可用逗号连写；不给时沿用 config.env 的 QA_AGENTS（默认 claude）")
     ap.add_argument("--scope", choices=["project", "user"], default="project")
     ap.add_argument("--no-records", action="store_true", help="不装需求 / 问题 / 决策记录（/save-req 和记录约定）")
@@ -503,6 +531,9 @@ def main():
     ap.add_argument("--excludes", default="", help="记录约定里的排除项（同上）")
     ap.add_argument("--home", default="", help="配置目录（集中安装时由 setup_project.py 传入）")
     a = ap.parse_args()
+    qa.check_home_arg(a.home)
+    if not SHARED and (CODE / "SKILL.md").exists() is False and (CODE.parent / "SKILL.md").exists():
+        sys.exit("不要直接运行 Skill 里的 install.py：请用 setup_project.py <项目目录>（它会选择安装方式并传入正确的参数）")
     home_claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
     ensure_dependency()
@@ -519,7 +550,7 @@ def main():
         ensure_gitignore(agents)  # 先写：后面哪一步出错，.env 也已经被忽略
     records = a.scope == "project" and not a.no_records
     if a.scope == "user":
-        ensure_settings(home_claude / "settings.json", hook_args="--hook --agents claude")
+        ensure_settings(home_claude / "settings.json", hook_args="--hook --agents claude", project_scope=False)
         # 记录约定按项目定制：全局安装时不装 /save-req 和对应约定
         ensure_command(home_claude / "commands", names=("save-qa.md",))
         ensure_claude_md(home_claude / "CLAUDE.md", snippets=SNIPPETS[:1])

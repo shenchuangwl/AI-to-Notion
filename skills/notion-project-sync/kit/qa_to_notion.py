@@ -46,14 +46,15 @@ CODE_DIR = Path(__file__).resolve().parent  # 代码所在目录（Skill 的 kit
 
 def arg_home() -> str:
     """数据目录：命令行的 --home（集中安装时每个项目一个目录，放 .env / config.env / 记录约定 / tags.json）。
-    在 import 时就要用到，所以直接从 sys.argv 里取；不给时数据和代码在同一个目录（按项目安装）。"""
-    argv = sys.argv[1:]
+    在 import 时就要用到，所以直接从 sys.argv 里取（和 argparse 一样，多次出现时取最后一个）；
+    不给时数据和代码在同一个目录（按项目安装）。"""
+    argv, home = sys.argv[1:], ""
     for i, a in enumerate(argv):
         if a == "--home" and i + 1 < len(argv):
-            return argv[i + 1]
-        if a.startswith("--home="):
-            return a.split("=", 1)[1]
-    return os.environ.get("QA_HOME", "")
+            home = argv[i + 1]
+        elif a.startswith("--home="):
+            home = a.split("=", 1)[1]
+    return home
 
 
 def _file_value(f: Path, key: str) -> str:
@@ -70,11 +71,24 @@ def _file_value(f: Path, key: str) -> str:
 HOME_ARG = arg_home()
 HERE = Path(HOME_ARG).expanduser().resolve() if HOME_ARG else CODE_DIR  # 数据目录
 SHARED = HERE != CODE_DIR  # 集中安装：代码在 Skill 里，数据在 <中央目录>/projects/<项目>/
-# 项目根目录：集中安装时写在 config.env 的 QA_PROJECT_ROOT；按项目安装时就是 <项目>/tools/qa_export/ 往上两级
-_ROOT = os.environ.get("QA_PROJECT_ROOT", "") or _file_value(HERE / "config.env", "QA_PROJECT_ROOT")
+# 项目根目录：集中安装时以 config.env 的 QA_PROJECT_ROOT 为准（环境变量只在第一次安装、config.env 还没写时用）；
+# 按项目安装时就是 <项目>/tools/qa_export/ 往上两级
+_ROOT = (_file_value(HERE / "config.env", "QA_PROJECT_ROOT") or os.environ.get("QA_PROJECT_ROOT", "")) if SHARED else ""
 PROJECT_ROOT = Path(_ROOT).expanduser().resolve() if _ROOT else HERE.parent.parent
 if SHARED and not _ROOT:
     sys.exit(f"{HERE / 'config.env'} 里没有 QA_PROJECT_ROOT：集中安装的配置目录要通过 setup_project.py 生成")
+if SHARED and not PROJECT_ROOT.is_dir():
+    sys.exit(f"项目目录 {PROJECT_ROOT} 不存在（项目移动或改名了？）：请在项目的新位置重新运行一次 setup_project.py")
+
+
+def check_home_arg(value: str) -> None:
+    """argparse 解析出的 --home 必须和 import 时用的一致（例如被写成了别的选项的值时）。"""
+    if value and Path(value).expanduser().resolve() != HERE:
+        sys.exit(f"--home 参数没被正确识别（{value}）：请把 --home <配置目录> 单独写在命令里")
+    central = Path(os.environ.get("NOTION_SYNC_CENTRAL") or CODE_DIR.parent.parent.parent)
+    if not value and not SHARED and (CODE_DIR.parent / "SKILL.md").exists() and (central / "projects").is_dir():
+        print("提示：这是在 Skill 自己的 kit/ 里运行、又没带 --home。集中安装的项目请用 "
+              "`setup_project.py <项目> --status` 给出的命令（带 --home <配置目录>）", file=sys.stderr)
 ENV_FILE = HERE / ".env"            # 密钥（AI 不读取）
 CONFIG_FILE = HERE / "config.env"   # 不含密钥的项目配置（记录目录页标题、模块等，可以直接查看和修改）
 CLAUDE_HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -1277,7 +1291,7 @@ def _run_check() -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Claude Code / Codex 问答归档 → Markdown + Notion「问答汇总」页面")
+    ap = argparse.ArgumentParser(description="Claude Code / Codex 问答归档 → Markdown + Notion「问答汇总」页面", allow_abbrev=False)
     ap.add_argument("--project", default="", help="项目目录（默认是工具所在的项目根目录）")
     ap.add_argument("--transcript")
     ap.add_argument("--hook", action="store_true")
@@ -1294,6 +1308,7 @@ def main() -> None:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--full", action="store_true")
     a = ap.parse_args()
+    check_home_arg(a.home)
     load_env()
     global AGENTS_OVERRIDE
     AGENTS_OVERRIDE = a.agents

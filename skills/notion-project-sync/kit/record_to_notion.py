@@ -597,7 +597,7 @@ def _cmd_check() -> None:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="项目 需求 / 问题 / 决策记录 → Notion（纯页面）")
+    ap = argparse.ArgumentParser(description="项目 需求 / 问题 / 决策记录 → Notion（纯页面）", allow_abbrev=False)
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--file", help="记录文件路径，- 表示从标准输入读取")
     g.add_argument("--find", metavar="关键词")
@@ -609,6 +609,7 @@ def main() -> None:
     ap.add_argument("--force-new", action="store_true", help="允许新建与已有记录同名的记录")
     ap.add_argument("--home", default="", help="数据目录（集中安装时每个项目一个，放 .env / config.env / 记录约定）")
     a = ap.parse_args()
+    qa.check_home_arg(a.home)
     qa.load_env()
     configure()
     if a.file:

@@ -35,7 +35,7 @@
 ## 安全设计
 
 - **密钥**：只放在配置目录的 `.env`（权限 600），只有脚本读取。
-  - Skill 和约定（CLAUDE.md / AGENTS.md）都要求 AI 不读、不显示这个文件。Claude Code 还会在项目设置里加 `Read(**/tools/qa_export/.env)` 拒绝规则；本 Skill 没有为 Codex 配置按文件禁读：Codex 的 permissions 配置里有 filesystem deny_read，由沙箱执行（未验证；在 danger-full-access 下不起作用），所以实际靠 AGENTS.md 约定。
+  - Skill 和约定（CLAUDE.md / AGENTS.md）都要求 AI 不读、不显示这个文件。Claude Code 还会在项目设置里加拒绝规则（按项目安装：`Read(**/tools/qa_export/.env)`；集中安装：`Read(<中央目录>/projects/**/.env)`）；本 Skill 没有为 Codex 配置按文件禁读：Codex 的 permissions 配置里有 filesystem deny_read，由沙箱执行（未验证；在 danger-full-access 下不起作用），所以实际靠 AGENTS.md 约定。
   - 拒绝规则挡得住 Read 工具和点名读取这个文件的命令，挡不住 `grep -r` 这类不点名的命令，也挡不住自己去打开文件的脚本。需要强制隔离时，请开启 Claude Code 的沙箱（sandbox）。
   - `setup_project.py --env-from` 在文件之间复制密钥，不会打印出来。
 - **会话记录**：只由脚本解析。Claude Code 安装时加 `Read(~/.claude/projects/**/*.jsonl)` 拒绝规则；同时选了 `codex` 时，Claude Code 还会禁读 `~/.codex/sessions/**` 和 `~/.codex/archived_sessions/**`。Codex 这边靠 AGENTS.md 约定（原因同上）。

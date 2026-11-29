@@ -63,7 +63,7 @@ assert f"QA_PROJECT_ROOT={A}" in conf and "QA_AGENTS=claude,codex" in conf and "
 settings = json.loads((A / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
 cmd = settings["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
 assert cmd == f"{sys.executable} {KIT / 'qa_to_notion.py'} --home {data} --hook", cmd
-assert f"Read({rule(data)}/.env)" in settings["permissions"]["deny"], settings["permissions"]["deny"]
+assert f"Read({rule(CENTRAL / 'projects')}/**/.env)" in settings["permissions"]["deny"], settings["permissions"]["deny"]  # 挡住所有项目的 .env
 codex_cmd = json.loads((A / ".codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
 assert codex_cmd.endswith(f"--home {data} --hook"), codex_cmd
 md = (A / "CLAUDE.md").read_text(encoding="utf-8")
@@ -138,7 +138,7 @@ assert "tools/qa_export" not in mdB and f"{KIT / 'qa_to_notion.py'} --home {data
 assert "<!-- notion-record-prompt file=CUSTOM_PROMPT.md" in mdB and "# 自定义记录约定" in mdB and "\n@" not in mdB
 sB = json.loads((B / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
 assert sB["hooks"]["SessionEnd"][0]["hooks"][0]["command"] == f"{sys.executable} {KIT / 'qa_to_notion.py'} --home {dataB} --hook"
-assert "Read(**/tools/qa_export/.env)" not in sB["permissions"]["deny"] and f"Read({rule(dataB)}/.env)" in sB["permissions"]["deny"]
+assert "Read(**/tools/qa_export/.env)" not in sB["permissions"]["deny"] and f"Read({rule(CENTRAL / 'projects')}/**/.env)" in sB["permissions"]["deny"]
 assert "/tools/qa_export/" not in (B / ".gitignore").read_text(encoding="utf-8").splitlines()
 assert list((dataB / "migration-backup").glob("*/CLAUDE.md"))
 assert "已集中安装" in setup(B, "--status")
@@ -161,6 +161,83 @@ setup(D, "--layout", "project", "--no-records")
 out = setup(D, "--layout", "shared")  # 名字被占了：换成带哈希的目录，不碰别人的
 assert not (D / "tools").exists() and (CENTRAL / "projects" / "proj-d" / ".env").read_text() == "x\n"
 print("5 同名项目 / 保护 OK")
+
+# 6) 复核修正：路径里有空格时 JSON 仍然合法；Bash(...) 规则的前缀不被吞掉；改写失败时恢复原样；
+#    改回按项目安装被拒绝；副本 Skill 认得出集中安装；项目移动后自动更新路径；--list
+SP = tmp / "central with space"
+(SP / "projects").mkdir(parents=True)
+ENV2 = dict(ENV, NOTION_SYNC_CENTRAL=str(SP))
+def setup2(*args, ok=True):
+    r = subprocess.run([sys.executable, "-B", str(SETUP), *map(str, args)], capture_output=True, text=True, env=ENV2)
+    assert (r.returncode == 0) == ok, r.stdout + r.stderr
+    return r.stdout + r.stderr
+E = new_project("proj-e")
+setup(E, "--layout", "project", "--agent", "claude,codex", "--no-records")
+oldE = E / "tools" / "qa_export"
+st = json.loads((E / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
+st.setdefault("permissions", {}).setdefault("allow", []).append(f"Bash({sys.executable} {oldE / 'record_to_notion.py'}:*)")
+(E / ".claude" / "settings.local.json").write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
+(oldE / "custom.md").write_text("改过的说明\n", encoding="utf-8")
+(oldE / "qa_to_notion.py").write_text((oldE / "qa_to_notion.py").read_text(encoding="utf-8") + "\n# 本地改动\n", encoding="utf-8")
+out = setup2(E, "--layout", "shared", "--dry-run")
+assert "和当前工具包不同的代码文件" in out and "qa_to_notion.py" in out, out
+setup2(E, "--layout", "shared")
+dataE = SP / "projects" / "proj-e"
+sE = json.loads((E / ".claude" / "settings.local.json").read_text(encoding="utf-8"))  # 必须仍是合法 JSON
+cE = json.loads((E / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+assert f'--home "{dataE}"' in sE["hooks"]["SessionEnd"][0]["hooks"][0]["command"], sE
+assert f'--home "{dataE}"' in cE["hooks"]["SessionEnd"][0]["hooks"][0]["command"], cE
+allow = sE["permissions"]["allow"][-1]
+assert allow.startswith("Bash(") and "record_to_notion.py" in allow and "tools/qa_export" not in allow, allow
+assert list((dataE / "migration-backup").glob("*/tools/qa_export/qa_to_notion.py")), "改过的代码文件要备份"
+assert not (E / "tools").exists()
+assert "这个项目已经集中安装：不支持改回" in setup2(E, "--layout", "project", ok=False)
+# 改写过程中出错：恢复原样，旧目录和密钥都还在
+F = new_project("proj-f")
+setup(F, "--layout", "project", "--no-records")
+oldF = F / "tools" / "qa_export"
+(oldF / ".env").write_text("NOTION_TOKEN=ntn_另一个假密钥\n", encoding="utf-8")
+(oldF / "MY_PROMPT.md").write_text(f"命令：{sys.executable} {oldF / 'record_to_notion.py'} --find x\n", encoding="utf-8")
+md = F / "CLAUDE.md"
+md.write_text(md.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+md.chmod(0o444)  # 写不进去：apply_migration 中途失败
+out = setup(F, "--layout", "shared", ok=False)
+md.chmod(0o644)
+assert "已经恢复原样" in out and (oldF / ".env").read_text(encoding="utf-8").startswith("NOTION_TOKEN=ntn_另一个假密钥"), out
+assert not (CENTRAL / "projects" / "proj-f" / ".env").exists()
+assert str(oldF / "record_to_notion.py") in (oldF / "MY_PROMPT.md").read_text(encoding="utf-8")  # 搬回的约定文件是原样
+# 用 Skill 的副本（不在仓库克隆里）运行：认得出项目已经集中安装，不会当成没装、重新按项目装
+copy = tmp / "skill-copy" / "notion-project-sync"
+shutil.copytree(SKILL, copy, ignore=shutil.ignore_patterns("__pycache__"))
+ENV3 = {k: v for k, v in ENV.items() if k != "NOTION_SYNC_CENTRAL"}
+r = subprocess.run([sys.executable, "-B", str(copy / "scripts" / "setup_project.py"), str(A), "--status"], capture_output=True, text=True, env=ENV3)
+assert "已集中安装" in r.stdout and str(SETUP) in r.stdout, r.stdout + r.stderr
+r = subprocess.run([sys.executable, "-B", str(copy / "scripts" / "setup_project.py"), str(A)], capture_output=True, text=True, env=ENV3)
+assert r.returncode != 0 and "已经集中安装" in (r.stdout + r.stderr) and not (A / "tools").exists(), r.stdout + r.stderr
+# 项目移动：hook 里的 --home 认出原来的配置，路径改成新的
+A2 = tmp / "moved" / "proj-a"
+A2.parent.mkdir()
+shutil.move(str(A), str(A2))
+r = tool("qa_to_notion.py", data, "--dry-run")
+assert r.returncode != 0 and "项目移动或改名" in (r.stdout + r.stderr), r.stdout + r.stderr
+out = setup(A2)
+assert "项目从" in out and f"QA_PROJECT_ROOT={A2}" in (data / "config.env").read_text(encoding="utf-8"), out
+assert str(tmp / "proj-a") + "/" not in (A2 / "CLAUDE.md").read_text(encoding="utf-8")
+assert len([d for d in (CENTRAL / "projects").iterdir() if d.name.startswith("proj-a")]) == 2  # 没有多出一份配置
+out = setup("--list")
+assert "proj-a：" in out and "proj-b：" in out and "共 " in out, out
+# 手改过、仍然有效的 hook 命令不被覆盖
+sA = json.loads((A2 / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
+sA["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = "nice -n 10 " + sA["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
+(A2 / ".claude" / "settings.local.json").write_text(json.dumps(sA), encoding="utf-8")
+setup(A2)
+assert json.loads((A2 / ".claude" / "settings.local.json").read_text(encoding="utf-8"))["hooks"]["SessionEnd"][0]["hooks"][0]["command"].startswith("nice -n 10 ")
+# CLAUDE.md 里的记录约定标记不成对：不动它
+mdA = (A2 / "CLAUDE.md").read_text(encoding="utf-8").replace("<!-- /notion-record-prompt -->", "")
+(A2 / "CLAUDE.md").write_text(mdA, encoding="utf-8")
+out = setup(A2)
+assert "标记不成对" in out and (A2 / "CLAUDE.md").read_text(encoding="utf-8") == mdA
+print("6 复核修正 OK：空格路径、Bash 前缀、出错恢复、拒绝改回、副本识别、项目移动、--list、保留手改命令、标记保护")
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("全部通过")

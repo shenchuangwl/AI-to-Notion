@@ -65,7 +65,7 @@ AI 的最终回答
 | 文件 | 内容 | AI 可以看吗 |
 |---|---|---|
 | `.env` | `NOTION_TOKEN`、`NOTION_PARENT_PAGE_ID`、可选 `NOTION_REQ_PAGE_ID` / `NOTION_CODE_PARENT_PAGE_ID`、自动填的 `NOTION_REQ_DIR_ID` | 不可以（约定不读；Claude Code 安装时 settings 里还有 Read 拒绝规则） |
-| `config.env` | `QA_AGENTS`（claude / codex / other，逗号分隔，由 `--agent` 设置）、`REQ_DIR_TITLE`、`REQ_SCOPE`、`REQ_MODULES`、`REQ_MODULE_ALIASES`、`REQ_PROMPT_FILE`、`QA_LOCAL_DIR`、`REQ_LOCAL_DIR`（每行「名称=值」，注释单独一行） | 可以 |
+| `config.env` | `QA_AGENTS`（claude / codex / other，逗号分隔，由 `--agent` 设置）、`QA_PROJECT_ROOT`（集中安装时由安装程序写入）、`REQ_DIR_TITLE`、`REQ_SCOPE`、`REQ_MODULES`、`REQ_MODULE_ALIASES`、`REQ_PROMPT_FILE`、`QA_LOCAL_DIR`、`REQ_LOCAL_DIR`（每行「名称=值」，注释单独一行） | 可以 |
 | `tags.json`（可选） | 本地副本的自动标签：`{"标签": ["关键词", …]}`，UTF-8 编码 | 可以 |
 
 ## 五、日常使用

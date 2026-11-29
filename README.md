@@ -181,7 +181,9 @@ ln -s <中央目录>/skills/notion-project-sync ~/.claude/skills/notion-project-
 ln -s <中央目录>/skills/notion-project-sync ~/.agents/skills/notion-project-sync   # Codex（可选）
 ```
 
-这样所有项目、所有工具用的都是同一份 Skill 和同一份代码。没有 `projects/` 目录，或 Skill 不在仓库克隆里（例如复制到 `~/.claude/skills/`、从 claude.ai 同步下来）时，自动按项目安装。
+如果第 1 步已经用 `cp -r` 复制过，先删掉那份副本再建软链接：`rm -rf ~/.claude/skills/notion-project-sync ~/.agents/skills/notion-project-sync`。否则 `ln -s` 会把链接建在副本里面，生效的仍然是旧副本。
+
+这样所有项目、所有工具用的都是同一份 Skill 和同一份代码。`setup_project.py --list` 列出所有集中安装的项目；项目移动或改名后，在新位置重新运行一次安装命令即可。没有 `projects/` 目录，或 Skill 不在仓库克隆里（例如复制到 `~/.claude/skills/`、从 claude.ai 同步下来）时，自动按项目安装。
 
 **从按项目安装迁移**：对已经按项目安装的项目，运行 `setup_project.py <项目> --layout shared`，最好先加 `--dry-run` 看计划。迁移会做这些事：
 - 把 `.env`、`config.env`、记录约定等配置搬到 `<中央目录>/projects/<项目名>/`；
@@ -218,7 +220,7 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent claude \
   Codex 在会话开始时加载 hook：安装所在的那个会话不会被自动归档，在之后的新会话里说一次「存一下问答」就会补上（在安装的那个会话里说，只能补上已经结束的轮次）。Codex 在正常退出、归档会话，或没有客户端连接满 30 分钟时触发 SessionEnd；想马上归档也是说「存一下问答」。
 - **其他工具**：约定写在 `AGENTS.md`。工具不读 `AGENTS.md` 时，把其中带 `<!-- notion-project-sync -->` 标记的一节复制到它读取的说明文件里。
 
-在 Codex 等带沙箱的工具里，安装和写 Notion 都要联网（PyPI、`api.notion.com`），还会写 `~/.claude/` 下的归档状态文件；沙箱默认不允许时，按提示批准在沙箱外运行。
+在 Codex 等带沙箱的工具里，安装和写 Notion 都要联网（PyPI、`api.notion.com`），还会写 `~/.claude/` 下的归档状态文件（集中安装时还有项目外的 `<中央目录>`）；沙箱默认不允许时，按提示批准在沙箱外运行。
 
 `setup_project.py` 会做这些事，可以重复执行：
 
@@ -384,9 +386,9 @@ $DOC --file <你的文档>.md --parent "<页面链接>" --dry-run   # 示例文�
 | 会话结束后没有归档（Claude Code） | 没重新加载窗口；VS Code 被强制关闭时 SessionEnd 可能不触发 | 重新加载窗口；运行 `/save-qa` 补齐；看 `~/.claude/qa_notion.log` |
 | 会话结束后没有归档（Codex） | 项目没有被信任（`codex exec` 会提示「Untrusted project-local configuration is disabled」）、hook 还没在 `/hooks` 里信任，或 hooks 被关掉 | 信任项目（交互式打开时答应提示，或 `codex exec --trust`），再在 `/hooks` 里信任 hook；检查 `~/.codex/config.toml` 没有 `hooks = false`；用 `qa_to_notion.py --current codex --title …` 补齐；看 `~/.claude/qa_notion.log` |
 | Codex 里运行脚本报网络错误，或写不了 `~/.claude/` | Codex 沙箱默认不联网，只能写项目目录 | 批准这条命令在沙箱外运行 |
-| Codex 升级后归档的轮数变少 | OpenAI 说明 Codex 的会话记录格式不是稳定接口 | 用 `qa_to_notion.py --dry-run` 看解析出的轮数；请提 Issue，附上 Codex 版本号 |
+| Codex 升级后归档的轮数变少 | OpenAI 说明 Codex 的会话记录格式不是稳定接口 | 用 `$QA --dry-run` 看解析出的轮数；请提 Issue，附上 Codex 版本号 |
 | `记录未保存，请修改后重试` | 字段不合格（类型、模块不在可选范围等） | 按提示改正后重试；可选模块在 `config.env` 的 `REQ_MODULES` |
-| `已暂存` | Notion 暂时不可用 | 恢复后运行 `record_to_notion.py --flush` |
+| `已暂存` | Notion 暂时不可用 | 恢复后运行 `$REC --flush` |
 | 安装时报 `工具包不完整` | Skill 目录缺文件（例如上传时丢了文件） | 重新复制或上传完整的 Skill；本仓库不使用以 `.` 开头的文件，因为 claude.ai 上传时会丢掉它们 |
 | `/skills` 里有两个 notion-project-sync | 本机和账户各有一份 | 本机版本占用短名；保留一份即可，或保证两份内容一致 |
 | 重建命令跳过了一些页面 | 会话文件已被清理（Claude Code 默认约 30 天）、页面含手动内容，或属于别的项目 | 这是保护，不是错误；这些页面不会被改动 |
