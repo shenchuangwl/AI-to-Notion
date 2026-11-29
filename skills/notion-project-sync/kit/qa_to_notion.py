@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-qa_to_notion.py: 把 Claude Code 会话整理成「开发问答记录」，存到本地 Markdown 和 Notion「问答汇总」页面。
+qa_to_notion.py: 把 Claude Code / Codex 会话整理成「开发问答记录」，存到本地 Markdown 和 Notion「问答汇总」页面。
 
 导出内容（白名单）：
   - 你输入的问题（真实的用户消息，不含命令、工具返回和系统注入）
@@ -10,14 +10,20 @@ qa_to_notion.py: 把 Claude Code 会话整理成「开发问答记录」，存�
 
 Notion 排版（与「问答汇总」里 0～9 号页面一致，纯页面、不用数据库，方便同步到 Obsidian）：
   每个会话一个子页面「N. 主题」；页内每轮为
-  分隔线 /《问题N》：/ 分隔线 → 问题 → 「#  Claude-Claude Opus 5.5 (Thinking)」→ 回答 → 分隔线
+  分隔线 /《问题N》：/ 分隔线 → 问题 → 「#  Claude-Claude Opus 5.5 (Thinking)」或「#  Codex-GPT-5.5 (high)」→ 回答 → 分隔线
+
+会话来源（config.env 的 QA_AGENTS，默认只有 claude）：
+  claude  ~/.claude/projects/*/*.jsonl（CLAUDE_CONFIG_DIR 可改）
+  codex   ~/.codex/sessions/**/rollout-*.jsonl 和 archived_sessions/（CODEX_HOME 可改；子代理、被当作 MCP 服务时的会话不归档）
 
 用法：
   python qa_to_notion.py                    同步当前目录所属项目的全部会话（增量）
   python qa_to_notion.py --project DIR      同步指定项目的全部会话
   python qa_to_notion.py --transcript FILE  只同步一个会话文件
   python qa_to_notion.py --title 主题       同时给当前会话的页面起标题（保留编号）
-  python qa_to_notion.py --hook             作为 SessionEnd hook：读取 stdin，后台上传，立即返回
+      在 Codex 里加 --current codex：当前会话 = 本项目最近更新的 Codex 会话
+  python qa_to_notion.py --hook             作为 SessionEnd hook（Claude Code / Codex）：读取 stdin，后台上传，立即返回
+      --agents claude：只归档这些工具的会话，不看 config.env 的 QA_AGENTS（--scope user 的全局 hook 用）
   python qa_to_notion.py --check            检查 Notion 配置和「问答汇总」页面
   可选：--dry-run 只写本地 Markdown；--full 保留每轮 AI 的全部文字（默认只保留最终回答）
 """
@@ -31,7 +37,7 @@ import re
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -44,6 +50,9 @@ PROJECTS_DIR = CLAUDE_HOME / "projects"
 STATE_FILE = Path(os.environ.get("QA_NOTION_STATE") or CLAUDE_HOME / "qa_notion_state.json")  # 本机所有项目共用
 LOG_FILE = CLAUDE_HOME / "qa_notion.log"
 LOCK_FILE = CLAUDE_HOME / "qa_notion.lock"
+CODEX_HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+CODEX_DIRS = (CODEX_HOME / "sessions", CODEX_HOME / "archived_sessions")  # 在 Codex 里归档的会话会移到 archived_sessions
+ARCHIVE_AGENTS = ("claude", "codex")  # 能自动归档问答的工具
 NOTION_VERSION = "2022-06-28"  # 固定 API 版本
 
 # 本地副本的自动标签：命中任一关键词即打上该标签。
@@ -182,16 +191,19 @@ def file_lock():
         fh.close()
 
 
-def load_state() -> dict:
-    """状态 v2（页面模式）：pages 页面信息 / sessions 会话→页面 / key_page 每一轮→所在页面。"""
+def load_state(readonly: bool = False) -> dict:
+    """状态 v2（页面模式）：pages 页面信息 / sessions 会话→页面 / key_page 每一轮→所在页面。
+    readonly（预览用）：不改动状态文件。"""
     st: dict = {}
     if STATE_FILE.exists():
         try:
             st = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            backup = ".v1-database.json"  # 旧的数据库模式状态：留作备份，页面模式从头开始
         except json.JSONDecodeError:
-            st = {}
-        if st.get("version") != 2:  # 旧的数据库模式状态：留作备份，页面模式从头开始
-            STATE_FILE.replace(STATE_FILE.with_name(STATE_FILE.stem + ".v1-database.json"))
+            st, backup = {}, f".corrupt-{time.strftime('%Y%m%d-%H%M%S')}.json"  # 文件坏了：留作备份，不覆盖
+        if not isinstance(st, dict) or st.get("version") != 2:
+            if not readonly:
+                STATE_FILE.replace(STATE_FILE.with_name(STATE_FILE.stem + backup))
             st = {}
     return st if st else {"version": 2, "pages": {}, "sessions": {}, "key_page": {}}
 
@@ -237,7 +249,210 @@ def _rel(path: str, cwd: str) -> str:
         return path
 
 
+AGENTS_OVERRIDE = ""  # --agents：hook 命令里写死的工具列表，优先于 config.env
+
+
+def qa_agents() -> list[str]:
+    """归档哪些工具的会话：config.env 的 QA_AGENTS（claude / codex / other）。没写时只归档 Claude Code，和旧版本一致。"""
+    raw = (AGENTS_OVERRIDE or os.environ.get("QA_AGENTS", "")).strip().lower()
+    if not raw:
+        return ["claude"]
+    names = re.split(r"[,，、\s]+", raw)
+    return [a for a in ARCHIVE_AGENTS if a in names]
+
+
+def _first_json(path: Path) -> dict:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for i, line in enumerate(fh):
+                if i > 5:
+                    break
+                try:
+                    e = json.loads(line, strict=False)
+                except (json.JSONDecodeError, ValueError):
+                    continue
+                return e if isinstance(e, dict) else {}
+    except OSError:
+        pass
+    return {}
+
+
+def codex_meta(path: Path) -> dict | None:
+    """Codex 会话文件的第一行是 session_meta；不是 Codex 会话时返回 None。"""
+    e = _first_json(path)
+    if e.get("type") != "session_meta":
+        return None
+    p = e.get("payload")
+    return p if isinstance(p, dict) else {}
+
+
+def codex_subagent(meta: dict) -> bool:
+    """不归档的 Codex 会话：子代理（source 是 {"subagent": …} 或带 parent_thread_id），
+    以及 Codex 被别的程序当作 MCP 服务调用时的会话（source = "mcp"，提问来自那个程序，不是用户）。"""
+    src = meta.get("source")
+    return (isinstance(src, dict) and "subagent" in src) or bool(meta.get("parent_thread_id")) or src == "mcp"
+
+
+def codex_session_id(meta: dict, path: Path) -> str:
+    return str(meta.get("id") or meta.get("session_id") or path.stem)
+
+
+def _codex_text(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(x["text"] for x in content if isinstance(x, dict) and isinstance(x.get("text"), str)
+                         and str(x.get("type", "")).lower() in ("text", "input_text", "output_text"))
+    return ""
+
+
+def _str(v) -> str:
+    return v if isinstance(v, str) else ""
+
+
+CODEX_ITEMS = ("UserMessage", "AgentMessage", "FileChange", "Reasoning")
+# Codex 的 IDE 扩展可能把「当前文件、选中的代码、打开的标签页」拼在提问前面，真正的提问在分隔行之后
+IDE_CONTEXT_HEAD = "# Context from my IDE setup:"
+IDE_REQUEST = re.compile(r"^## My request(?: for Codex)?:[ \t]*$", re.M)
+
+
+def strip_ide_context(text: str) -> str:
+    marks = list(IDE_REQUEST.finditer(text))
+    if marks:
+        return text[marks[-1].end():].strip()
+    return "" if text.lstrip().startswith(IDE_CONTEXT_HEAD) else text  # 只有上下文、找不到提问：不导出
+# 旧版本 Codex 会把 AGENTS.md 内容、环境信息也记成 user_message；新版本的 UserMessage 条目里一般没有，以防万一都跳过
+CODEX_INJECTED = ("<environment_context>", "<user_instructions>", "# AGENTS.md instructions")
+
+
+def parse_codex(path: Path, full: bool = False) -> dict:
+    """Codex 会话（rollout-*.jsonl）。OpenAI 说明这个格式不是稳定接口，所以只取最可靠的几样：
+    每轮的用户消息（UserMessage）、task_complete 里的最终回答、FileChange 里的文件、turn_context 里的模型；
+    认不出、类型不对的行一律跳过。没有 task_complete 的轮次（进行中 / 被中断且没给出最终回答）下次再同步。"""
+    rows = []
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            try:
+                e = json.loads(line, strict=False)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if not (isinstance(e, dict) and isinstance(e.get("payload"), dict)):
+                continue
+            kind, pl = e.get("type"), e["payload"]
+            if kind == "event_msg" and pl.get("type") == "item_completed":
+                it = pl.get("item")
+                if isinstance(it, dict) and it.get("type") not in CODEX_ITEMS:
+                    continue  # 命令输出等用不到的大条目不留在内存里
+            elif kind == "event_msg" and pl.get("type") == "token_count":
+                continue
+            elif kind not in ("session_meta", "turn_context", "event_msg"):
+                continue  # response_item（含系统提示、工具输出）用不到
+            if kind == "session_meta" and any(r.get("type") == "session_meta" for r in rows):
+                continue  # fork 出的会话还带着来源会话的 session_meta：只要第一条
+            rows.append(e)
+    meta = next((e["payload"] for e in rows if e.get("type") == "session_meta"), {})  # 第一条是本会话（fork 出的会话还带着来源会话的）
+    cwd = _str(meta.get("cwd"))
+    out = {"session_id": codex_session_id(meta, path), "cwd": cwd, "turns": [], "path": str(path), "agent": "codex"}
+    if codex_subagent(meta):
+        return out
+
+    def item(e) -> dict:
+        it = e["payload"].get("item") if e["payload"].get("type") == "item_completed" else None
+        return it if isinstance(it, dict) else {}
+
+    # 新旧两种写法按「段」（两个 task_started 之间）分别判断：旧版本里开始、升级后续接的会话，前面的旧格式轮次也要保留
+    seg, segs, has_tasks = 0, [], False
+    seg_user, seg_agent, seg_asked = set(), set(), set()
+    for e in rows:
+        ptype = e["payload"].get("type")
+        if ptype == "task_started":
+            seg += 1
+            has_tasks = True
+        segs.append(seg)
+        kind = item(e).get("type")
+        if kind == "UserMessage":
+            seg_user.add(seg)
+        elif kind == "AgentMessage":
+            seg_agent.add(seg)
+        if kind == "UserMessage" or ptype in ("user_message", "entered_review_mode"):
+            seg_asked.add(seg)  # 这一段由用户发起（哪怕只发了图片、或是 /review）：不是续跑
+    turns: list[dict] = []
+    cur: dict | None = None
+    fresh, model, effort = True, "", ""
+    for e, sg in zip(rows, segs):
+        p, ts = e["payload"], _str(e.get("timestamp"))
+        if e.get("type") == "turn_context":
+            model = _str(p.get("model")) or model
+            if "effort" in p:
+                effort = _str(p.get("effort"))  # 每轮以自己的设置为准（null = 没有）
+            if cur is not None and not cur["done"]:
+                cur["model"], cur["effort"] = model, effort
+            continue
+        if e.get("type") != "event_msg":
+            continue
+        ptype, it = p.get("type"), item(e)
+        if ptype == "task_started":
+            fresh = True
+            if cur is not None and cur["aborted"] and not cur["a"] and sg not in seg_asked:
+                cur["done"] = False  # 被中断后没等新提问就接着做（续跑）：回答仍算这一轮的
+            continue
+        if ptype in ("task_complete", "turn_aborted"):
+            if cur is not None and not cur["done"]:
+                last = _str(p.get("last_agent_message")) if ptype == "task_complete" else ""
+                cur["a"], cur["done"] = (last or cur["final"]).strip(), True
+                cur["aborted"] = ptype == "turn_aborted"
+            fresh = True
+            continue
+        open_turn = cur is not None and not cur["done"]
+        kind = it.get("type")
+        if open_turn and (kind == "AgentMessage" or (ptype == "agent_message" and sg not in seg_agent)):
+            txt = (_codex_text(it.get("content")) if kind else _str(p.get("message"))).strip()
+            if txt:
+                cur["all"].append(txt)
+                if kind != "AgentMessage" or it.get("phase") != "commentary":
+                    cur["final"] = txt  # 没有 task_complete 时的备用：最后一条非过程说明的消息
+            continue
+        if open_turn and kind == "FileChange":
+            ch = it.get("changes")
+            for fp in (ch if isinstance(ch, dict) else {}):
+                if isinstance(fp, str) and fp not in cur["files"]:
+                    cur["files"].append(fp)
+            continue
+        if open_turn and kind == "Reasoning":
+            cur["thinking"] = True
+            continue
+        if kind == "UserMessage":
+            text = _codex_text(it.get("content")).strip()
+        elif ptype == "user_message" and sg not in seg_user and p.get("kind") in (None, "plain"):  # 旧版本的格式
+            text = _str(p.get("message")).strip()
+        else:
+            continue
+        if not text or text.startswith(CODEX_INJECTED):
+            continue
+        raw, text = text, strip_ide_context(text)
+        if not text:
+            continue
+        if open_turn and not fresh and has_tasks:
+            cur["q"] += "\n\n【补充】\n" + text  # 同一轮中途补发的消息
+            continue
+        fresh = False
+        # 去重键用原文（含 IDE 上下文时也一样稳定）
+        cur = {"key": hashlib.sha1(f"{ts}|{raw[:300]}".encode()).hexdigest()[:16], "ts": ts, "q": text,
+               "a": "", "all": [], "final": "", "files": [], "model": model, "effort": effort,
+               "thinking": False, "done": False, "aborted": False}
+        turns.append(cur)
+    for t in turns:
+        answer = ("\n\n".join(t["all"]) if full and t["all"] else t["a"]).strip() if t["done"] else ""
+        if t["done"] and t["a"] and answer:
+            out["turns"].append({"key": t["key"], "ts": t["ts"], "q": redact(t["q"]), "a": redact(answer),
+                                 "files": [_rel(f, cwd) for f in t["files"]], "model": t["model"],
+                                 "effort": t["effort"], "thinking": t["thinking"], "agent": "codex"})
+    return out
+
+
 def parse_transcript(path: Path, full: bool = False) -> dict:
+    if codex_meta(path) is not None:
+        return parse_codex(path, full)
     session_id, cwd = path.stem, ""
     turns: list[dict] = []
     cur: dict | None = None
@@ -333,10 +548,47 @@ def parse_transcript(path: Path, full: bool = False) -> dict:
     return {"session_id": session_id, "cwd": cwd, "turns": out, "path": str(path)}
 
 
-def find_transcripts(project: str) -> list[Path]:
+def transcript_agent(path: Path) -> str:
+    return "codex" if codex_meta(path) is not None else "claude"
+
+
+def resolve_transcript(path: str) -> str:
+    """Codex 在归档（archive）会话时会把文件移到 archived_sessions：旧路径不在了就去那里找。"""
+    if path and not Path(path).exists():
+        moved = CODEX_HOME / "archived_sessions" / Path(path).name
+        if moved.exists():
+            return str(moved)
+    return path
+
+
+def _under(path: str, root: str) -> bool:
+    c = str(Path(path).resolve())
+    return c == root or c.startswith(root + os.sep)
+
+
+def codex_sessions(project: str) -> list[Path]:
+    """本项目的 Codex 会话（不含子代理），按修改时间排序。"""
     root = str(Path(project).resolve())
-    found = []
-    for f in PROJECTS_DIR.glob("*/*.jsonl"):
+    found: dict[str, Path] = {}
+    for d in CODEX_DIRS:
+        for f in d.glob("**/rollout-*.jsonl"):
+            try:
+                meta = codex_meta(f)
+                cwd = meta.get("cwd") if meta else None
+                if isinstance(cwd, str) and cwd and not codex_subagent(meta) and _under(cwd, root):
+                    sid = codex_session_id(meta, f)
+                    if sid not in found or f.stat().st_mtime > found[sid].stat().st_mtime:
+                        found[sid] = f  # 同一会话在 sessions 和 archived_sessions 都有时，用较新的那份
+            except (OSError, ValueError, TypeError):
+                continue  # 格式变了或文件刚被移走：跳过这一个
+    return sorted(found.values(), key=lambda p: p.stat().st_mtime)
+
+
+def find_transcripts(project: str, agents: list[str] | None = None) -> list[Path]:
+    root = str(Path(project).resolve())
+    agents = qa_agents() if agents is None else agents
+    found = codex_sessions(project) if "codex" in agents else []
+    for f in (PROJECTS_DIR.glob("*/*.jsonl") if "claude" in agents else []):
         try:
             with open(f, encoding="utf-8", errors="replace") as fh:
                 for i, line in enumerate(fh):
@@ -347,8 +599,7 @@ def find_transcripts(project: str) -> list[Path]:
                     except json.JSONDecodeError:
                         continue
                     if c:
-                        c = str(Path(c).resolve())
-                        if c == root or c.startswith(root + os.sep):
+                        if _under(c, root):
                             found.append(f)
                         break
         except OSError:
@@ -375,6 +626,11 @@ def tags_for(turns: list[dict]) -> list[str]:
 
 
 # ───────────────────────── 本地 Markdown ─────────────────────────
+def short_id(sid: str) -> str:
+    """文件名用的短 ID。Claude Code 是随机 UUID，取前 8 位；Codex 是 UUIDv7（前几位是时间），取后 8 位。"""
+    return sid[-8:] if len(sid) == 36 and sid[14] == "7" else sid[:8]
+
+
 def write_markdown(sess: dict) -> Path:
     turns = sess["turns"]
     cwd = Path(sess["cwd"] or ".").resolve()
@@ -382,7 +638,7 @@ def write_markdown(sess: dict) -> Path:
     proj = PROJECT_ROOT if cwd == PROJECT_ROOT or PROJECT_ROOT in cwd.parents else cwd
     outdir = Path(os.environ.get("QA_LOCAL_DIR") or proj / "docs" / "qa-logs")
     outdir.mkdir(parents=True, exist_ok=True)
-    f = outdir / f"{day_of(turns[0]['ts'])}_{sess['session_id'][:8]}.md"
+    f = outdir / f"{day_of(turns[0]['ts'])}_{short_id(sess['session_id'])}.md"
     parts = [f"# {project_name(sess['cwd'])} · {day_of(turns[0]['ts'])} · {one_line(turns[0]['q'], 40)}",
              "", f"> 会话 `{sess['session_id']}` ｜ {len(turns)} 轮 ｜ 标签：{'、'.join(tags_for(turns)) or '无'}", ""]
     for n, t in enumerate(turns, 1):
@@ -583,8 +839,11 @@ def cn_num(n: int) -> str:
 
 
 def model_label(t: dict) -> str:
-    """与既有页面一致：「#  Claude-Claude Opus 4.5 (Thinking)」。"""
+    """与既有页面一致：「#  Claude-Claude Opus 4.5 (Thinking)」；Codex：「#  Codex-GPT-5.5 (high)」（括号里是推理强度）。"""
     mid = t.get("model") or ""
+    if t.get("agent") == "codex":
+        head = f"#  Codex-{re.sub(r'^gpt', 'GPT', mid)}" if mid else "#  Codex"
+        return head + (f" ({t['effort']})" if t.get("effort") else "")
     m = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?", mid)
     name = f"Claude {m.group(1).title()} {m.group(2)}{'.' + m.group(3) if m.group(3) else ''}" if m else (mid or "Claude")
     return f"#  Claude-{name}" + (" (Thinking)" if t.get("thinking") else "")
@@ -764,9 +1023,10 @@ def upload(client, sess: dict, state: dict, title: str = "", project: str = "") 
         if pid:
             state["sessions"][sid] = pid
             save_state(state)
-        return f"无新增：{sid[:8]}"
+        return f"无新增：{short_id(sid)}"
 
     if pid is None:
+        title = title or state.get("pending_titles", {}).pop(sid, "")  # 会话还没有完成的轮次时先记下的标题
         res = state.setdefault("reserved", {})
         r = next((res[t["key"]] for t in new if t["key"] in res), None)  # 重建的页面沿用原编号和手动标题
         if r:
@@ -813,7 +1073,7 @@ def upload(client, sess: dict, state: dict, title: str = "", project: str = "") 
         save_state(state)
         time.sleep(0.35)  # Notion 限速约 3 次/秒
     save_state(state)
-    return (f"新增 {len(new)} 轮：{sid[:8]} → 《{info.get('title', '')}》 {info.get('url', '')}"
+    return (f"新增 {len(new)} 轮：{short_id(sid)} → 《{info.get('title', '')}》 {info.get('url', '')}"
             if new else f"已改标题：{info.get('title', '')} {info.get('url', '')}")
 
 
@@ -910,18 +1170,34 @@ def retitle(client, sessions: list[dict], state: dict) -> None:
 
 
 # ───────────────────────── 命令入口 ─────────────────────────
+def safe_parse(f: Path, full: bool = False) -> dict:
+    """一个会话文件解析出错（格式变了、文件被移走）只跳过这一个，不影响其他会话。"""
+    try:
+        if not f.exists():
+            f = Path(resolve_transcript(str(f)))  # 等锁的时候 Codex 才把文件移到 archived_sessions
+        return parse_transcript(f, full)
+    except Exception as e:
+        print(f"跳过无法解析的会话文件 {f.name}：{type(e).__name__}: {str(e)[:120]}")
+        return {"session_id": f"unparsed:{f}", "cwd": "", "turns": [], "path": str(f)}
+
+
 def run_hook() -> None:
     try:
         data = json.load(sys.stdin)
     except (json.JSONDecodeError, ValueError):
         return
-    tp = data.get("transcript_path")
+    tp = resolve_transcript(data.get("transcript_path") or "")
     if not tp or not Path(tp).exists():
         return
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     log = open(LOG_FILE, "a", encoding="utf-8")
-    log.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] SessionEnd {data.get('reason', '')} {tp}\n")
+    log.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] {data.get('hook_event_name') or 'SessionEnd'} {data.get('reason', '')} {tp}\n")
     log.flush()
+    agent = transcript_agent(Path(tp))
+    if agent not in qa_agents():  # config.env 的 QA_AGENTS 里去掉了这个工具：hook 还在也不归档
+        log.write(f"跳过：QA_AGENTS 里没有 {agent}\n")
+        log.close()
+        return
     kw = {"stdout": log, "stderr": log, "stdin": subprocess.DEVNULL}
     if os.name == "nt":
         kw["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -959,16 +1235,21 @@ def _run_check() -> None:
     kids = child_pages(c, parent)
     print(f"「{name}」页面可访问：{p.get('url', '')}")
     print(f"现有子页面 {len(kids)} 个，下一个编号：{next_number(c, parent, load_state())}")
+    names = {"claude": "Claude Code", "codex": "Codex"}
+    print(f"归档的会话来源：{'、'.join(names[x] for x in qa_agents()) or '无（QA_AGENTS 里没有 claude 或 codex）'}")
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Claude Code 问答归档 → Markdown + Notion「问答汇总」页面")
+    ap = argparse.ArgumentParser(description="Claude Code / Codex 问答归档 → Markdown + Notion「问答汇总」页面")
     ap.add_argument("--project", default="", help="项目目录（默认是工具所在的项目根目录）")
     ap.add_argument("--transcript")
     ap.add_argument("--hook", action="store_true")
+    ap.add_argument("--agents", default="", help="只归档这些工具的会话（claude,codex），不看 config.env 的 QA_AGENTS")
     ap.add_argument("--init", action="store_true", help="同 --check（页面模式不需要建数据库）")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--title", default="", help="给当前会话的页面起标题（自动保留前面的编号）")
+    ap.add_argument("--current", choices=["claude", "codex"], default="",
+                    help="当前会话在哪个工具里（默认：有 CLAUDE_CODE_SESSION_ID 时是 Claude Code）；codex = 本项目最近更新的 Codex 会话")
     ap.add_argument("--retitle", action="store_true", help="按自动标题规则重算标题（不动手动改过的标题）")
     ap.add_argument("--rebuild-stale", action="store_true", help="解析规则改进后，按原编号重建含过时轮次的页面")
     ap.add_argument("--rebuild-all", action="store_true", help="按原编号和标题重建本工具建的全部页面（恢复侧边栏顺序）")
@@ -976,6 +1257,8 @@ def main() -> None:
     ap.add_argument("--full", action="store_true")
     a = ap.parse_args()
     load_env()
+    global AGENTS_OVERRIDE
+    AGENTS_OVERRIDE = a.agents
 
     if a.hook:
         return run_hook()
@@ -985,24 +1268,47 @@ def main() -> None:
     if a.transcript and (a.rebuild_stale or a.rebuild_all):
         sys.exit("--rebuild-stale / --rebuild-all 需要读取全部会话，不能和 --transcript 一起用")
     project = str(Path(a.project).resolve()) if a.project else str(PROJECT_ROOT)
+    if a.transcript:
+        a.transcript = resolve_transcript(a.transcript)  # hook 启动后台上传之后，Codex 才把文件移走的情况
     files = [Path(a.transcript)] if a.transcript else find_transcripts(project)
-    sid_now = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
-    if a.title and sid_now and not a.transcript and not any(f.stem == sid_now for f in files):
-        files += list(PROJECTS_DIR.glob(f"*/{sid_now}.jsonl"))  # 当前会话总要包含进来，--title 才不会落空
+    # --title 只作用于一个会话：--transcript 指定的那个，否则是当前会话；当前会话总要包含进来，--title 才不会落空
+    title_sid = ""
+    if a.title and a.transcript:
+        title_sid = safe_parse(Path(a.transcript))["session_id"] if Path(a.transcript).exists() else ""
+    elif a.title and a.current and a.current not in qa_agents():
+        print(f"QA_AGENTS 里没有 {a.current}：这个工具的会话不归档，--title 没有用上")
+    elif a.title and a.current != "codex" and os.environ.get("CLAUDE_CODE_SESSION_ID") and "claude" in qa_agents():
+        title_sid = os.environ["CLAUDE_CODE_SESSION_ID"]
+        if not any(f.stem == title_sid for f in files):
+            files += list(PROJECTS_DIR.glob(f"*/{title_sid}.jsonl"))
+    elif a.title and a.current == "codex":
+        mine = codex_sessions(project)
+        if mine:
+            f = mine[-1]
+            title_sid = codex_session_id(codex_meta(f) or {}, f)
+            if f not in files:
+                files.append(f)
     if not files:
         print("没有找到该项目的会话记录")
         return
     if not a.dry_run and not (os.environ.get("NOTION_TOKEN") and os.environ.get("NOTION_PARENT_PAGE_ID")):
         print(f"Notion 未配置完整（{ENV_FILE}），本次只写本地 Markdown")
         a.dry_run = True
-    # --title 只作用于一个会话：--transcript 指定的那个，否则是当前会话
-    title_sid = (Path(a.transcript).stem if a.transcript else os.environ.get("CLAUDE_CODE_SESSION_ID", "")) if a.title else ""
+    if a.title and not title_sid:
+        print("找不到当前会话，--title 没有用上（Codex 里请加 --current codex）")
     client = None if a.dry_run else notion()
-    with file_lock():
-        state = load_state()
-        parsed = [parse_transcript(f, a.full) for f in files]
+    with (nullcontext() if a.dry_run else file_lock()):  # 预览只读状态，不写 ~/.claude/
+        state = load_state(readonly=a.dry_run)
+        parsed = [safe_parse(f, a.full) for f in files]
         parsed_ids = {s["session_id"] for s in parsed}
         parsed = [s for s in parsed if s["turns"]]
+        if a.title and title_sid and not any(s["session_id"] == title_sid for s in parsed):
+            # 当前会话还没有完成的轮次（例如第一轮还在进行中）：先记下标题，这个会话第一次归档时使用
+            if not a.dry_run:
+                state.setdefault("pending_titles", {})[title_sid] = a.title
+                save_state(state)
+            print(f"当前会话还没有可归档的轮次：标题「{a.title}」{'已记下' if not a.dry_run else '（预览，没有记下）'}，"
+                  "这个会话第一次归档时（会话结束，或下次同步）使用")
         if a.dry_run and a.retitle:
             sys.exit("--retitle 不支持 --dry-run：它只改脚本自动生成、且没在 Notion 里手动改过的标题，不动内容")
         if a.dry_run and (a.rebuild_stale or a.rebuild_all):
@@ -1033,7 +1339,7 @@ def main() -> None:
             try:
                 print(upload(client, sess, state, a.title if sess["session_id"] == title_sid else "", project))
             except Exception as e:
-                print(f"上传失败 {sess['session_id'][:8]}：{type(e).__name__}: {e}")
+                print(f"上传失败 {short_id(sess['session_id'])}：{type(e).__name__}: {e}")
         print(f"完成：{len(files)} 个会话，共 {total} 轮问答" + (f"，其中待上传 {pending_total} 轮" if a.dry_run else "")
               + "；本地 Markdown 已更新")
 

@@ -1,35 +1,46 @@
 ---
 name: notion-project-sync
 license: Apache-2.0
-description: Use when 用户要把 Claude Code 项目里的问答、需求 / 问题 / 决策记录或整理好的文档保存、同步、归档到 Notion（Notion 会再同步到 Obsidian），要在一个新项目里开启 Notion 问答自动归档，或说「存一下问答」「同步到 Notion」「记一下这个需求 / 问题」「完整保存这次对话」「按 Hermes 范式保存」时。
+compatibility: 需要 shell 和 Python 3.10+，能访问 api.notion.com 和 PyPI。问答自动归档支持 Claude Code 和 Codex；其他支持 Agent Skills 的工具可用需求 / 问题 / 决策记录和文档功能。
+description: Use when 用户要把 Claude Code、Codex 等 AI 编程工具的项目里的问答、需求 / 问题 / 决策记录或整理好的文档保存、同步、归档到 Notion（会再同步到 Obsidian），要在新项目里开启问答自动归档，或说「存一下问答」「同步到 Notion」「记一下这个需求 / 问题」「完整保存这次对话」「按 Hermes 范式保存」时。
 ---
 
-# notion-project-sync：Claude Code 项目 → Notion 普通页面
+# notion-project-sync：AI 编程项目 → Notion 普通页面
 
 本机脚本负责写 Notion。密钥放在 `tools/qa_export/.env`，AI 不接触；Notion 里只用普通页面，不用数据库。
 
 ## 必守规则
 
 1. **只用普通页面**：不建数据库，也不建视图（项目负责人定的，Notion 会同步到 Obsidian，普通页面更简洁）。
-2. **不碰密钥和原始记录**：不读、不显示 `tools/qa_export/.env`；`~/.claude/projects/` 下的会话记录只交给脚本处理，不要打开。
+2. **不碰密钥和原始记录**：不读、不显示 `tools/qa_export/.env`；`~/.claude/projects/`、`~/.codex/sessions/`、`~/.codex/archived_sessions/` 下的会话记录只交给脚本处理，不要打开。
 3. **只用本地脚本写**：脚本可用时只用它写 Notion，不用 curl，也不用 Notion MCP 直接写。
-4. **一次性的批量写入先预览**：补传历史、写完整记录文档、重建页面、往已有页面插内容，都先 `--dry-run`，用户确认后再写。`--retitle` 没有预览，用之前先告诉用户：它只改脚本自动起的标题。会话结束时的自动归档，以及项目 CLAUDE.md 约定里的自动记录，已经得到授权，不用每次确认。
+4. **一次性的批量写入先预览**：补传历史、写完整记录文档、重建页面、往已有页面插内容，都先 `--dry-run`，用户确认后再写。`--retitle` 没有预览，用之前先告诉用户：它只改脚本自动起的标题。会话结束时的自动归档，以及项目 CLAUDE.md / AGENTS.md 约定里的自动记录，已经得到授权，不用每次确认。
 5. **不编造**：只写确认过的事实，分清已执行、未执行和建议；时间只用可靠来源，拿不准就写「时间未知」。
 6. **目标打不开就停下**：遇到 404 / 403，说明原因和办法（见「常见错误」），不要改写到别的位置。
 7. **失败如实说**：照实转述脚本给出的原因，不绕过权限或接口限制。
 
-## 第 1 步：当前项目装没装
+## 第 1 步：确认在哪个工具里、当前项目装没装
 
-先检查 `tools/qa_export/qa_to_notion.py` 在不在：
-- 在：直接看「日常用法」，命令以项目 CLAUDE.md 里写的绝对路径为准。
+| 你运行在 | 安装时用 | 能用的功能 |
+|---|---|---|
+| Claude Code | `--agent claude` | 问答自动归档（SessionEnd hook）、`/save-qa`、`/save-req`、记录、完整记录文档 |
+| Codex | `--agent codex` | 问答自动归档（`.codex/hooks.json`，要在 Codex 里 `/hooks` 信任）、记录、完整记录文档 |
+| 其他能运行 shell 和 Python 的 Agent | `--agent other` | 记录、完整记录文档；**没有**问答自动归档 |
+| 不能运行本地命令（claude.ai 网页版等） | 不安装 | 见「没有本地脚本时」 |
+
+一个项目用了几个工具时用逗号连写，如 `--agent claude,codex`。
+
+然后检查 `tools/qa_export/qa_to_notion.py` 在不在：
+- 在，且 `tools/qa_export/config.env` 的 `QA_AGENTS` 里有你所在的工具：直接看「日常用法」，命令以项目 CLAUDE.md / AGENTS.md 里写的绝对路径为准。
+- 在，但 `QA_AGENTS` 里没有你所在的工具：按下一节重新运行一次，`--agent` 写上全部要用的工具（它整体替换原来的选择）。`QA_AGENTS` 没写或为空表示 `claude`；`.claude/settings.local.json` 或 `.codex/hooks.json` 里有 `qa_to_notion.py` 的 hook，也说明那个工具在用。这些工具都要保留在 `--agent` 里，除非用户说不用了；安装输出里以 `!` 开头的提醒要转述给用户。
 - 不在：按下一节安装。
 
 ## 安装到当前项目（或升级）
 
-`<Skill 目录>` 是加载本 Skill 时给出的 Base directory（本机为 `~/.claude/skills/notion-project-sync`）：
+`<Skill 目录>` 是本 SKILL.md 所在的目录（Claude Code 加载时会给出 Base directory）：
 
 ```bash
-python3 <Skill 目录>/scripts/setup_project.py <项目目录> \
+python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent <claude|codex|other> \
   --env-from <已配好的项目>/tools/qa_export/.env      # 本机已有项目配好时用
   # --parent <「问答汇总」页面链接>                      # 想用另一个页面时加
 ```
@@ -37,18 +48,23 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> \
 - **凭据**：本机已有配好的项目时，用 `--env-from` 复制。脚本只在文件之间复制密钥，不会显示。没有配好的项目时，请用户自己在 `<项目>/tools/qa_export/.env` 填 `NOTION_TOKEN` 和 `NOTION_PARENT_PAGE_ID`，并在该 Notion 页面的 ··· → Connections 里加上这个集成。
 - **父页面**：不加 `--parent` 时沿用来源项目的「问答汇总」，编号接着往下排。
 - **记录配置**：用 `--scope-text`（记录范围，如「web/ 子目录」）、`--modules`（如「前端、后端、测试」）、`--dir-title` 设置；不需要记录时用 `--no-records`。装好后也可以改 `tools/qa_export/config.env`，并在 `RECORD_PROMPT.md` 的「什么时候记录」一节补上本项目的判断依据。
+- **沙箱**：安装和写 Notion 都要联网（PyPI、api.notion.com），还会写 `~/.claude/` 下的归档状态文件。Codex 等工具的沙箱默认不允许时，请用户批准在沙箱外运行。
 - **装完之后**：
   1. 转述检查结果。
-  2. 历史会话先用 `qa_to_notion.py --dry-run` 报「待上传」的轮数，用户同意后再补传。
-  3. 提醒用户重新加载窗口（VS Code：Developer: Reload Window）。hook、`/save-qa`、`/save-req` 和 CLAUDE.md 约定从新会话开始生效。
-- **升级**：再运行一次同一条命令。只更新代码文件，`.env`、`config.env`、记录约定都不动。
+  2. Claude Code / Codex：历史会话先用 `qa_to_notion.py --dry-run` 报「待上传」的轮数，用户同意后再补传。
+  3. 告诉用户怎样生效（都从新会话开始）：
+     - Claude Code：重新加载窗口（VS Code：Developer: Reload Window）。
+     - Codex：两步信任，缺一步 hook 都不会运行。① 信任项目：第一次在这个项目里打开 Codex 时答应信任提示（非交互运行用 `codex exec --trust`）；② 运行 `/hooks`，审核并信任 `qa_to_notion.py --hook` 这个 SessionEnd hook。Codex 在会话开始时加载 hook，所以安装所在的这个会话不会被自动归档：在之后的新会话里说一次「存一下问答」就会补上（在安装的那个会话里说，只能补上已经结束的轮次）。
+     - 其他工具：约定写在 AGENTS.md；工具不读 AGENTS.md 时，请用户把那一节复制到它读取的说明文件里。
+- **升级**：再运行一次同一条命令。覆盖工具包代码；`.env`、`RECORD_PROMPT.md`、CLAUDE.md 里已有的一节不动；`config.env` 只补新配置项（`--agent` 会改 `QA_AGENTS`）；AGENTS.md 里带标记的一节按新版本更新。
+- **Python**：需要 3.10 或更新。`python3 --version` 低于 3.10（例如 macOS 自带的 3.9）时，改用 `python3.12` 之类的命令运行安装脚本。
 
 ## 日常用法（`PY=tools/qa_export/.venv/bin/python`）
 
 | 要做的事 | 做法 |
 |---|---|
-| 问答归档 | 自动：会话结束时由 hook 写入「问答汇总 / N. 主题」。想马上同步并起标题：`/save-qa [标题]` |
-| 需求 / 问题 / 决策记录 | 按 CLAUDE.md 引入的记录约定，在最终回答**之前**调用 `record_to_notion.py`（先 `--find` 查重）；手动整理：`/save-req` |
+| 问答归档 | 自动：会话结束时由 hook 写入「问答汇总 / N. 主题」。想马上同步并起标题：Claude Code 用 `/save-qa [标题]`；Codex 运行 `$PY tools/qa_export/qa_to_notion.py --current codex --title "<标题>"`。其他工具没有这项功能 |
+| 需求 / 问题 / 决策记录 | 按记录约定 `tools/qa_export/RECORD_PROMPT.md`（Claude Code 由 CLAUDE.md 引入；其他工具先读这个文件），在最终回答**之前**调用 `record_to_notion.py`（先 `--find` 查重）；Claude Code 手动整理：`/save-req` |
 | 完整记录文档 | 见下一节 |
 | 检查连接 | `$PY tools/qa_export/qa_to_notion.py --check`，`$PY tools/qa_export/record_to_notion.py --check` |
 | 重建、改标题 | `qa_to_notion.py --rebuild-stale`、`--rebuild-all`、`--retitle`，用前先确认。含手动内容的页面、别的项目的页面会被跳过 |
@@ -58,7 +74,7 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> \
 用户要「完整保存这次对话」「按 Hermes 范式保存」或要一份技术排查记录时：
 
 1. 用户给了模板页：先读模板，按它的结构写；读不到就告诉用户，改用下面的结构。
-2. 在 scratchpad 里写 Markdown：
+2. 在临时目录里写 Markdown（Claude Code 用 scratchpad，其他工具用系统临时目录，例如 `/tmp`），不要写进项目里会被提交的位置：
    - **标题**：`# {主题}：实现过程、完整记录与 Skill 范式`
    - **开头**：元数据，包括类型、标签、一句话摘要、日期。
    - **上半部分**：问题背景 → 用户原始提示词（用代码块保留原文）→ 初始诊断 → 日志与现状 → 根因（分开写事实、推断、结论）→ 方案决策 → 执行过程（按时间顺序）→ 验证结果（量化）。
@@ -91,7 +107,10 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> \
 | unauthorized（密钥无效） | `NOTION_TOKEN` 填错或已重新生成 | 请用户在 Notion 集成管理页面重新复制密钥，填进 `.env` |
 | 403 restricted_resource | 没有编辑权限 | 换一个有权限的页面 |
 | 「Notion 未配置完整」 | `.env` 没填 | 请用户填写，或用 `--env-from` 复制 |
-| 会话结束后没有归档 | 没重新加载窗口，或 VS Code 被强制关闭 | 重新加载窗口；运行 `/save-qa` 补齐；日志在 `~/.claude/qa_notion.log` |
+| 会话结束后没有归档（Claude Code） | 没重新加载窗口，或 VS Code 被强制关闭 | 重新加载窗口；运行 `/save-qa` 补齐；日志在 `~/.claude/qa_notion.log` |
+| 会话结束后没有归档（Codex） | 项目没被信任，或 hook 还没在 `/hooks` 里信任 | 请用户先信任项目、再在 `/hooks` 里信任 hook；用 `--current codex --title` 补齐；日志同上 |
+| Codex 升级后解析出的轮数变少 | Codex 的会话记录格式不是稳定接口 | 用 `--dry-run` 看轮数，如实告诉用户，并建议到仓库提 Issue（附 Codex 版本号） |
+| 脚本报网络错误，或写不了 `~/.claude/` | 沙箱不允许联网或写这个目录 | 请用户批准在沙箱外运行这条命令 |
 | 「记录未保存，请修改后重试」 | 字段不合格 | 按提示改正，重试一次 |
 | 「已暂存」 | Notion 暂时不可用 | 恢复后运行 `record_to_notion.py --flush` |
 

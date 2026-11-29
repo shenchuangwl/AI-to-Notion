@@ -69,7 +69,9 @@ else:
     settings = json.loads((proj / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
     cmd = settings["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
     assert cmd.endswith("qa_to_notion.py --hook") and sys.executable in cmd
-    assert set(settings["permissions"]["deny"]) == {"Read(~/.claude/projects/**/*.jsonl)", "Read(**/tools/qa_export/.env)"}
+    deny = settings["permissions"]["deny"]
+    assert {"Read(~/.claude/projects/**/*.jsonl)", "Read(**/tools/qa_export/.env)"} <= set(deny), deny
+    assert f"Read(/{(tmp / 'claude-home' / 'projects').resolve().as_posix()}/**/*.jsonl)" in deny, deny  # CLAUDE_CONFIG_DIR：真实位置也禁读
     for name in ("save-qa.md", "save-req.md"):
         text = (proj / ".claude" / "commands" / name).read_text(encoding="utf-8")
         assert "{{" not in text and str(kit) in text, name
