@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """
-install.py：安装「AI 编程工具的问答 / 记录 → Notion」（工具放在 <项目>/tools/qa_export/）。
+install.py：安装「AI 编程工具的问答 / 记录 → Notion」。由 setup_project.py 调用，一般不用直接运行。
+
+两种安装方式：
+  按项目安装：代码和配置都在 <项目>/tools/qa_export/（直接运行这里的 install.py）
+  集中安装：  代码只有一份（Skill 的 kit/），每个项目的配置在 <中央目录>/projects/<项目>/，运行时用 --home <配置目录>；
+              项目目录记在配置目录 config.env 的 QA_PROJECT_ROOT（安装时写入；第一次安装由 setup_project.py
+              用同名环境变量传进来，之后运行时不用设置）
 
   <venv>/bin/python tools/qa_export/install.py                      # Claude Code，只对当前项目生效（默认）
   <venv>/bin/python tools/qa_export/install.py --agent codex        # Codex
@@ -31,12 +37,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE))
+CODE = Path(__file__).resolve().parent  # 代码和模板
+sys.path.insert(0, str(CODE))
 import qa_to_notion as qa  # noqa: E402  只用 load_env；notion-client 到真正上传时才导入
 
-SCRIPT = HERE / "qa_to_notion.py"
-PROJECT_ROOT = HERE.parent.parent
+HERE = qa.HERE                # 配置目录（.env / config.env / 记录约定 / tags.json）
+PROJECT_ROOT = qa.PROJECT_ROOT
+SHARED = qa.SHARED
+SCRIPT = CODE / "qa_to_notion.py"
 def show_path(p: Path) -> str:
     """说明文字里的路径：家目录下写成 ~/…。"""
     p = Path(p).expanduser().resolve()
@@ -53,7 +61,10 @@ def rule_path(p: Path) -> str:
 
 
 DENY_RULE = "Read(~/.claude/projects/**/*.jsonl)"  # 只挡会话原始记录，不挡同目录下的 memory/
-DENY_ENV = "Read(**/tools/qa_export/.env)"         # 密钥文件：AI 不读
+# 密钥文件：AI 不读。集中安装时挡住中央目录下所有项目的 .env（不只是本项目的）
+DENY_ENV = f"Read({rule_path(HERE.parent)}/**/.env)" if SHARED else "Read(**/tools/qa_export/.env)"
+KIT_SHOW = show_path(HERE) if SHARED else "tools/qa_export"   # 说明文字里写的配置目录
+KIT_IMPORT = HERE.as_posix() if SHARED else "tools/qa_export"  # CLAUDE.md 里 @ 引入记录约定用的路径
 CODEX_SHOW = show_path(qa.CODEX_HOME) if os.environ.get("CODEX_HOME") else "~/.codex"          # 说明文字里写的目录
 CLAUDE_SHOW = show_path(qa.CLAUDE_HOME) if os.environ.get("CLAUDE_CONFIG_DIR") else "~/.claude"
 
@@ -73,7 +84,7 @@ def codex_deny_rules() -> tuple:
     return tuple(dict.fromkeys(rules))
 DEFAULT_SIGNALS = ("- 对话涉及本项目（`{{PROJECT}}`）的代码、配置、文档、运行、部署或测试\n"
                    "- 项目负责人对本项目的功能、参数、取舍做出的要求或决定")
-DEFAULT_EXCLUDES = "与本项目无关的闲聊和通用知识问答；`tools/qa_export` 这个归档工具本身的安装和调整"
+DEFAULT_EXCLUDES = "与本项目无关的闲聊和通用知识问答；notion-project-sync 这个归档工具本身（`{{KIT}}`）的安装和调整"
 
 
 def q(p) -> str:
@@ -81,8 +92,10 @@ def q(p) -> str:
     return f'"{s}"' if " " in s else s
 
 
-CMD = f"{q(sys.executable)} {q(SCRIPT)}"
-REC = f"{q(sys.executable)} {q(HERE / 'record_to_notion.py')}"
+HOME_OPT = f" --home {q(HERE)}" if SHARED else ""
+CMD = f"{q(sys.executable)} {q(SCRIPT)}{HOME_OPT}"
+REC = f"{q(sys.executable)} {q(CODE / 'record_to_notion.py')}{HOME_OPT}"
+PROMPT_BEGIN, PROMPT_END = "<!-- notion-record-prompt", "<!-- /notion-record-prompt -->"
 SNIPPETS = [("<!-- qa-notion-archive -->", "claude_md_snippet.md"),   # 问答归档约定
             ("<!-- notion-records -->", "claude_md_records.md")]      # 记录约定（引入 RECORD_PROMPT.md）
 SAME_MARKER = {"<!-- notion-records -->": ("<!-- standin-record -->",)}  # 旧版本装过的同一节
@@ -100,7 +113,7 @@ def fill_text(text: str) -> str:
     rep = {"{{CMD}}": CMD, "{{REC}}": REC, "{{PROJECT}}": q(PROJECT_ROOT),
            "{{RECPROMPT}}": cfg("REQ_PROMPT_FILE", "RECORD_PROMPT.md"),
            "{{DIRTITLE}}": cfg("REQ_DIR_TITLE", "需求与问题记录"), "{{SCOPE}}": cfg("REQ_SCOPE", "本项目"),
-           "{{CLAUDE_HOME}}": CLAUDE_SHOW, "{{CODEX_HOME}}": CODEX_SHOW,
+           "{{CLAUDE_HOME}}": CLAUDE_SHOW, "{{CODEX_HOME}}": CODEX_SHOW, "{{KIT}}": KIT_SHOW, "{{KITIMPORT}}": KIT_IMPORT,
            "{{MODULES}}": " / ".join(m for m in cfg("REQ_MODULES", "其他").replace("，", "、").replace(",", "、").split("、") if m.strip())}
     for k, v in rep.items():
         text = text.replace(k, v)
@@ -108,7 +121,7 @@ def fill_text(text: str) -> str:
 
 
 def fill(name: str) -> str:
-    return fill_text((HERE / name).read_text(encoding="utf-8"))
+    return fill_text((CODE / name).read_text(encoding="utf-8"))
 
 
 def ensure_dependency():
@@ -118,20 +131,21 @@ def ensure_dependency():
         return
     except ImportError:
         pass
-    base = [sys.executable, "-m", "pip", "install", "-q", "-r", str(HERE / "requirements.txt")]
+    base = [sys.executable, "-m", "pip", "install", "-q", "-r", str(CODE / "requirements.txt")]
     for extra in ([], ["--user"], ["--break-system-packages"]):
         if subprocess.call(base + extra) == 0:
             print("✓ 已安装 notion-client")
             return
-    print(f"✗ notion-client 安装失败，请手动执行：{sys.executable} -m pip install -r {HERE / 'requirements.txt'}")
+    print(f"✗ notion-client 安装失败，请手动执行：{sys.executable} -m pip install -r {CODE / 'requirements.txt'}")
 
 
 def ensure_env():
     env = HERE / ".env"
+    HERE.mkdir(parents=True, exist_ok=True)
     if not env.exists():
-        example = next((p for p in (HERE / "env.example", HERE / ".env.example") if p.exists()), None)  # 旧版本叫 .env.example
+        example = next((p for p in (CODE / "env.example", CODE / ".env.example") if p.exists()), None)  # 旧版本叫 .env.example
         if example is None:
-            sys.exit(f"缺少 {HERE / 'env.example'}：工具包不完整，请重新运行 setup_project.py")
+            sys.exit(f"缺少 {CODE / 'env.example'}：工具包不完整，请重新运行 setup_project.py")
         shutil.copy(example, env)
         print(f"✓ 已生成 {env}（需要填写 NOTION_TOKEN 和 NOTION_PARENT_PAGE_ID）")
     else:
@@ -149,20 +163,28 @@ def ensure_config(dir_title: str, scope: str, modules: str):
         if dir_title or scope or modules:
             print("! --dir-title / --scope-text / --modules 只在首次生成 config.env 时使用；现在请直接修改 config.env")
         add_missing_keys(conf)
+        if SHARED and _file_key(conf, "QA_PROJECT_ROOT") != str(PROJECT_ROOT):
+            set_config("QA_PROJECT_ROOT", str(PROJECT_ROOT))
         return
-    text = (HERE / "config.env.example").read_text(encoding="utf-8")
+    text = (CODE / "config.env.example").read_text(encoding="utf-8")
     text = (text.replace("{{DIRTITLE}}", dir_title or f"{PROJECT_ROOT.name} · 需求与问题记录")
                 .replace("{{SCOPE}}", scope or "本项目")
                 .replace("{{MODULES}}", modules or "前端、后端、数据、接口、部署运维、测试、文档、其他"))
     conf.write_text(text, encoding="utf-8")
+    if SHARED:
+        set_config("QA_PROJECT_ROOT", str(PROJECT_ROOT))  # 集中安装：记下这份配置属于哪个项目
     print(f"✓ 已生成 {conf}（记录目录页标题、范围、模块，可直接修改）")
+
+
+def _file_key(f: Path, key: str) -> str:
+    return qa._file_value(f, key)
 
 
 def add_missing_keys(conf: Path):
     """升级时：把新版本 config.env.example 里新增的配置项（空值）补到已有的 config.env 末尾。"""
     have = {ln.split("=", 1)[0].strip() for ln in conf.read_text(encoding="utf-8").splitlines() if "=" in ln and not ln.lstrip().startswith("#")}
     add, comment = [], []
-    for ln in (HERE / "config.env.example").read_text(encoding="utf-8").splitlines():
+    for ln in (CODE / "config.env.example").read_text(encoding="utf-8").splitlines():
         if not ln.strip():
             comment = []  # 空行隔开的是文件开头的总说明，不算某一项的注释
             continue
@@ -237,7 +259,7 @@ def ensure_record_prompt(signals: str, excludes: str):
         if signals or excludes:
             print(f"! --signals / --excludes 只在首次生成时使用；现在请直接修改 {path.name}")
         return
-    text = (HERE / "RECORD_PROMPT.template.md").read_text(encoding="utf-8")
+    text = (CODE / "RECORD_PROMPT.template.md").read_text(encoding="utf-8")
     text = text.replace("{{SIGNALS}}", signals or DEFAULT_SIGNALS).replace("{{EXCLUDES}}", excludes or DEFAULT_EXCLUDES)
     path.write_text(fill_text(text), encoding="utf-8")
     print(f"✓ 已生成记录约定 {path}（「什么时候记录」一节可按项目补充判断依据）")
@@ -262,11 +284,41 @@ def read_hooks_json(path: Path, need_permissions: bool = False) -> dict | None:
     return data
 
 
-def has_our_hook(groups: list) -> bool:
-    return any("qa_to_notion.py" in str(h.get("command", "")) for g in groups for h in g.get("hooks", []) if isinstance(h, dict))
+def hook_needs_update(cmd: str) -> bool:
+    """已有的 hook 命令要不要改：脚本路径不存在了、按项目安装的旧路径（迁移后）、--home 不是这个配置目录。
+    其他情况保留原命令（可能是用户手改过的）。"""
+    m = re.search(r'("[^"]*qa_to_notion\.py"|\S*qa_to_notion\.py)', cmd)
+    script = m.group(1).strip('"') if m else ""
+    home = re.search(r'--home\s+("([^"]+)"|(\S+))', cmd)
+    home = (home.group(2) or home.group(3)) if home else ""
+    expanded = os.path.expanduser(os.path.expandvars(script.replace("$CLAUDE_PROJECT_DIR", str(PROJECT_ROOT))
+                                                     .replace("${CLAUDE_PROJECT_DIR}", str(PROJECT_ROOT))))
+    path = Path(expanded) if os.path.isabs(expanded) else PROJECT_ROOT / expanded
+    if not script:
+        return True
+    if not path.exists():
+        return SHARED or "$" not in script  # 按项目安装时，带变量又解析不了的命令保留（可能是用户手改的）
+    if SHARED:
+        return "tools/qa_export" in script or not home or Path(home).expanduser().resolve() != HERE
+    return bool(home)
 
 
-def ensure_settings(path: Path, agents=("claude",), hook_args: str = "--hook"):
+def upsert_hook(groups: list, command: str, timeout: int) -> str:
+    """有我们的 hook（命令里有 qa_to_notion.py）：需要时改成这次的命令；没有就加一个。"""
+    for g in groups:
+        for h in g.get("hooks", []):
+            if isinstance(h, dict) and "qa_to_notion.py" in str(h.get("command", "")):
+                if h.get("command") == command:
+                    return "不变"
+                if not hook_needs_update(str(h.get("command", ""))):
+                    return "保留原命令"
+                h["command"] = command
+                return "已更新命令"
+    groups.append({"hooks": [{"type": "command", "command": command, "timeout": timeout}]})
+    return "已加入"
+
+
+def ensure_settings(path: Path, agents=("claude",), hook_args: str = "--hook", project_scope: bool = True):
     path.parent.mkdir(parents=True, exist_ok=True)
     data = read_hooks_json(path, need_permissions=True)
     if data is None:
@@ -274,14 +326,15 @@ def ensure_settings(path: Path, agents=("claude",), hook_args: str = "--hook"):
     if path.exists():
         shutil.copy(path, path.with_suffix(".json.bak"))  # 只保留上一次的备份
     hooks = data.setdefault("hooks", {}).setdefault("SessionEnd", [])
-    if not has_our_hook(hooks):
-        hooks.append({"hooks": [{"type": "command", "command": f"{CMD} {hook_args}", "timeout": 30}]})
+    how = upsert_hook(hooks, f"{CMD} {hook_args}", 30)
     deny = data.setdefault("permissions", {}).setdefault("deny", [])
+    if project_scope and SHARED and "Read(**/tools/qa_export/.env)" in deny:
+        deny.remove("Read(**/tools/qa_export/.env)")  # 按项目安装时的规则，迁移后用不到了
     for rule in claude_deny_rules() + (DENY_ENV,) + (codex_deny_rules() if "codex" in agents else ()):
         if rule not in deny:
             deny.append(rule)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"✓ hook 与权限已写入 {path}")
+    print(f"✓ hook（{how}）与权限已写入 {path}")
 
 
 def ensure_codex_hooks(path: Path):
@@ -293,11 +346,9 @@ def ensure_codex_hooks(path: Path):
     if path.exists():
         shutil.copy(path, path.with_suffix(".json.bak"))
     ends = data.setdefault("hooks", {}).setdefault("SessionEnd", [])
-    if not has_our_hook(ends):
-        # Codex 的 SessionEnd 最多等 3 秒；--hook 只是在后台启动上传，马上返回
-        ends.append({"hooks": [{"type": "command", "command": f"{CMD} --hook", "timeout": 3}]})
+    how = upsert_hook(ends, f"{CMD} --hook", 3)  # Codex 的 SessionEnd 最多等 3 秒；--hook 只是在后台启动上传，马上返回
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    print(f"✓ Codex SessionEnd hook 已写入 {path}（还要在 Codex 里运行 /hooks 信任它）")
+    print(f"✓ Codex SessionEnd hook（{how}）已写入 {path}（hook 改过要在 Codex 里运行 /hooks 重新信任）")
 
 
 def agents_md_block(agents: list[str], records: bool) -> str:
@@ -320,11 +371,13 @@ def agents_md_block(agents: list[str], records: bool) -> str:
         lines += [f"- {head}；{what}。"]
     if records:
         lines += [f"- **需求 / 问题 / 决策记录**：{cfg('REQ_SCOPE', '本项目')}的需求、问题和负责人决策，记录到 Notion「{cfg('REQ_DIR_TITLE', '需求与问题记录')}」。"
-                  f"第一次判断要不要记录之前，先读 `tools/qa_export/{cfg('REQ_PROMPT_FILE', 'RECORD_PROMPT.md')}`，按里面的约定用 `{REC}` 写入；"
+                  f"第一次判断要不要记录之前，先读 `{KIT_SHOW}/{cfg('REQ_PROMPT_FILE', 'RECORD_PROMPT.md')}`，按里面的约定用 `{REC}` 写入；"
                   "用户说「记一下」「整理需求记录」时也按这个约定。"]
     lines += ["- 完整记录文档、检查连接等其他用法见 notion-project-sync Skill。",
-              f"- 不要读取或显示 `tools/qa_export/.env`；会话原始记录（`{CLAUDE_SHOW}/projects/`、`{CODEX_SHOW}/sessions/`、`{CODEX_SHOW}/archived_sessions/` 下的 `.jsonl`）只交给脚本处理，不要打开。",
-              f"- 这些脚本要访问 `api.notion.com`，还会写 `{CLAUDE_SHOW}/` 下的归档状态文件：沙箱不允许联网或写这个目录时，向用户申请在沙箱外运行。",
+              f"- 不要读取或显示 `{KIT_SHOW}/.env`；会话原始记录（`{CLAUDE_SHOW}/projects/`、`{CODEX_SHOW}/sessions/`、`{CODEX_SHOW}/archived_sessions/` 下的 `.jsonl`）只交给脚本处理，不要打开。",
+              f"- 这些脚本要访问 `api.notion.com`，还会写 `{CLAUDE_SHOW}/` 下的归档状态文件"
+              + (f"和配置目录 `{KIT_SHOW}`（集中安装，在项目外）" if SHARED else "")
+              + "：沙箱不允许联网或写这些位置时，向用户申请在沙箱外运行。",
               AGENTS_END]
     return "\n".join(lines)
 
@@ -387,6 +440,35 @@ def ensure_command(cmd_dir: Path, names=("save-qa.md", "save-req.md")):
         print(f"✓ 已安装 /{name[:-3]} 命令：{cmd_dir / name}")
 
 
+def prompt_block(name: str) -> str:
+    if not (HERE / name).exists():  # 例如项目是复制来的：用这个配置目录自己的记录约定
+        name = cfg("REQ_PROMPT_FILE", "RECORD_PROMPT.md")
+    src = HERE / name
+    body = src.read_text(encoding="utf-8").strip() if src.exists() else f"（找不到 {show_path(src)}）"
+    return (f"{PROMPT_BEGIN} file={name}：由 notion-project-sync 从 {show_path(src)} 生成。"
+            f"要修改记录约定，请改那个文件，再运行一次安装命令（这一节会被覆盖） -->\n{body}\n{PROMPT_END}")
+
+
+def sync_prompt_blocks(text: str) -> str:
+    """集中安装：记录约定放在项目外，Claude Code 无界面运行时不加载项目外的 @ 引入。
+    所以把「@<配置目录>/<文件>」换成带标记的原文，已有的带标记原文按文件重新生成。
+    标记不成对（被手动删改过）时不动这个文件，免得删掉手写的内容。"""
+    if not SHARED:
+        return text
+    if text.count(PROMPT_BEGIN) != text.count(PROMPT_END):
+        print(f"! CLAUDE.md 里的 {PROMPT_BEGIN} / {PROMPT_END} 标记不成对，没有同步记录约定。请手动整理后重新运行")
+        return text
+    at_line = re.compile(r"^@(?:tools/qa_export|" + re.escape(HERE.as_posix()) + r")/(\S+)[ \t]*$", re.M)
+    block = re.compile(re.escape(PROMPT_BEGIN) + r" file=([^\s：]+)：[^\n]*\n.*?" + re.escape(PROMPT_END), re.S)
+    out, pos = [], 0
+    for m in block.finditer(text):
+        out.append(at_line.sub(lambda x: prompt_block(x.group(1)), text[pos:m.start()]))  # 块外：@ 行换成原文
+        out.append(prompt_block(m.group(1)))                                               # 块内：按文件重新生成
+        pos = m.end()
+    out.append(at_line.sub(lambda x: prompt_block(x.group(1)), text[pos:]))
+    return "".join(out)
+
+
 def ensure_claude_md(path: Path, snippets=SNIPPETS):
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     for marker, name in snippets:
@@ -395,8 +477,11 @@ def ensure_claude_md(path: Path, snippets=SNIPPETS):
             continue
         text = text.rstrip() + ("\n\n" if text else "") + fill(name)
         print(f"✓ 已在 {path} 追加 {marker}")
+    new = sync_prompt_blocks(text)
+    if new != text:
+        print(f"✓ 已把记录约定原文同步进 {path}（集中安装：项目外的文件不能用 @ 引入）")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(new, encoding="utf-8")
 
 
 def tracked(rel: str) -> bool:
@@ -414,7 +499,7 @@ def ensure_gitignore(agents=("claude",)):
     lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
     have = set(lines)
     want = []
-    if "/tools/" not in have:
+    if not SHARED and "/tools/" not in have:
         want.append("/tools/qa_export/")  # 工具目录里有 .env（密钥）
     want += ["docs/qa-logs/", "docs/req-logs/"]  # 本地副本含对话原文
     if "claude" in agents and "/.claude/" not in have:
@@ -443,7 +528,7 @@ def ensure_gitignore(agents=("claude",)):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="安装 AI 编程工具的问答 / 记录 → Notion")
+    ap = argparse.ArgumentParser(description="安装 AI 编程工具的问答 / 记录 → Notion", allow_abbrev=False)
     ap.add_argument("--agent", default="", help="用哪些工具：claude / codex / other，可用逗号连写；不给时沿用 config.env 的 QA_AGENTS（默认 claude）")
     ap.add_argument("--scope", choices=["project", "user"], default="project")
     ap.add_argument("--no-records", action="store_true", help="不装需求 / 问题 / 决策记录（/save-req 和记录约定）")
@@ -452,7 +537,11 @@ def main():
     ap.add_argument("--modules", default="", help="记录可选模块，顿号或逗号分隔（同上）")
     ap.add_argument("--signals", default="", help="记录约定里「属于范围」的判断依据（Markdown 列表，只在首次生成时使用）")
     ap.add_argument("--excludes", default="", help="记录约定里的排除项（同上）")
+    ap.add_argument("--home", default="", help="配置目录（集中安装时由 setup_project.py 传入）")
     a = ap.parse_args()
+    qa.check_home_arg(a.home)
+    if not SHARED and (CODE / "SKILL.md").exists() is False and (CODE.parent / "SKILL.md").exists():
+        sys.exit("不要直接运行 Skill 里的 install.py：请用 setup_project.py <项目目录>（它会选择安装方式并传入正确的参数）")
     home_claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
 
     ensure_dependency()
@@ -469,7 +558,7 @@ def main():
         ensure_gitignore(agents)  # 先写：后面哪一步出错，.env 也已经被忽略
     records = a.scope == "project" and not a.no_records
     if a.scope == "user":
-        ensure_settings(home_claude / "settings.json", hook_args="--hook --agents claude")
+        ensure_settings(home_claude / "settings.json", hook_args="--hook --agents claude", project_scope=False)
         # 记录约定按项目定制：全局安装时不装 /save-req 和对应约定
         ensure_command(home_claude / "commands", names=("save-qa.md",))
         ensure_claude_md(home_claude / "CLAUDE.md", snippets=SNIPPETS[:1])

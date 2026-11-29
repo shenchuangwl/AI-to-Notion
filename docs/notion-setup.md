@@ -9,7 +9,7 @@
 1. **新建集成**：打开 Notion 集成管理页面：<https://www.notion.so/profile/integrations>。Notion 新版文档把它叫开发者门户，地址是 `app.notion.com/developers/connections`。
    - 新建一个**内部集成**（Internal integration / Internal connection）。
    - **工作区选「问答汇总」所在的那个。** 内部集成只属于创建它的那个工作区，以后不能移到别的工作区。
-2. **复制密钥**：`ntn_` 开头。这个密钥填进项目的 `tools/qa_export/.env`，**不要**发到聊天里。
+2. **复制密钥**：`ntn_` 开头。这个密钥填进项目配置目录的 `.env`（按项目安装是 `<项目>/tools/qa_export/.env`，集中安装是 `<中央目录>/projects/<项目名>/.env`；`setup_project.py <项目> --status` 会告诉你），**不要**发到聊天里。
 3. **授权页面**：打开「问答汇总」页面（没有就先新建一个普通页面），任选一种方式：
    - 页面右上角 `•••` →（`More` →）`Connections` → `Add connections`，搜索并选中刚建的集成；
    - 在集成设置的 `Content access`（访问权限）里选中这个页面。
@@ -17,7 +17,7 @@
    子页面自动继承授权，所以只需要授权「问答汇总」这一页。
 4. **复制页面链接**：页面右上角 `Share` → `Copy link`。链接里的 32 位 ID 就是 `NOTION_PARENT_PAGE_ID`，直接填整个链接也可以。
 
-检查：`$PY tools/qa_export/qa_to_notion.py --check`。正常时输出 `Token 正常` 和 `「问答汇总」页面可访问`。
+检查：运行 `--status` 给出的问答命令加 `--check`。正常时输出 `Token 正常` 和 `「问答汇总」页面可访问`。
 
 ## 二、两种连接方式的区别
 

@@ -4,9 +4,14 @@
   python3 tests/run_all.py          # 全部
   python3 tests/run_all.py records  # 只跑文件名包含 records 的
 """
+import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
+
+# 测试一律用临时的「中央目录」，不碰本机真实的 <中央目录>/projects/（集中安装的配置和密钥）
+os.environ.setdefault("NOTION_SYNC_CENTRAL", tempfile.mkdtemp(prefix="nps-central-"))
 
 HERE = Path(__file__).resolve().parent
 

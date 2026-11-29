@@ -44,7 +44,7 @@ print("2 规范检查能发现问题 OK")
 proj = tmp / "proj"
 proj.mkdir()
 subprocess.run(["git", "init", "-q", str(proj)], check=True)
-r = subprocess.run([sys.executable, str(SKILL / "scripts" / "setup_project.py"), str(proj), "--dry-run"],
+r = subprocess.run([sys.executable, str(SKILL / "scripts" / "setup_project.py"), str(proj), "--dry-run", "--layout", "project"],
                    capture_output=True, text=True)
 assert r.returncode == 0 and "复制 / 更新 14 个文件" in r.stdout and "未改动" in r.stdout, r.stdout + r.stderr
 assert not (proj / "tools").exists()

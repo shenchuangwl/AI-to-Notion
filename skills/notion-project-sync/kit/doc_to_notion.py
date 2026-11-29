@@ -70,7 +70,7 @@ def mark_manual(pid: str) -> bool:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="Markdown 文档 → Notion 普通页面")
+    ap = argparse.ArgumentParser(description="Markdown 文档 → Notion 普通页面", allow_abbrev=False)
     ap.add_argument("--file", required=True, help="Markdown 文件，- 表示标准输入")
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument("--parent", help="在这个页面下新建子页面（链接或 ID）")
@@ -78,7 +78,9 @@ def main() -> None:
     ap.add_argument("--title", default="", help="新建页面的标题（默认取文档第一行 # 标题）")
     ap.add_argument("--top", action="store_true", help="与 --page 一起用：插到页首而不是末尾")
     ap.add_argument("--dry-run", action="store_true", help="只预览，不写入")
+    ap.add_argument("--home", default="", help="数据目录（集中安装时每个项目一个，放 .env / config.env / 记录约定）")
     a = ap.parse_args()
+    qa.check_home_arg(a.home)
     qa.load_env()
     if a.page and a.title:
         ap.error("--title 只能和 --parent 一起用（写入已有页面时不改标题）")

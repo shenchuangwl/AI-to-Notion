@@ -57,16 +57,18 @@ Skill 本身是一个普通目录（`SKILL.md` + 脚本），任何支持 Agent 
 ## 工作原理
 
 ```
-会话结束 ──SessionEnd hook──▶ tools/qa_export/qa_to_notion.py（后台运行，不经过 AI）
+会话结束 ──SessionEnd hook──▶ qa_to_notion.py（后台运行，不经过 AI）
                                 ├─ 读取会话记录（只取白名单内容）：
                                 │    Claude Code  ~/.claude/projects/<项目>/<会话>.jsonl
                                 │    Codex        ~/.codex/sessions/**/rollout-*.jsonl（含 archived_sessions）
                                 ├─ 写本地副本 docs/qa-logs/
                                 └─ 增量追加到 Notion「问答汇总 / N. 主题」
 
-AI 在对话中 ──按 CLAUDE.md / AGENTS.md 约定──▶ tools/qa_export/record_to_notion.py → 「问答汇总 / <项目> · 需求与问题记录 / N. 【需求】…」
-用户要完整记录 ─────────────────────────────▶ tools/qa_export/doc_to_notion.py    → 指定页面下的新页面（先 --dry-run 预览）
+AI 在对话中 ──按 CLAUDE.md / AGENTS.md 约定──▶ record_to_notion.py → 「问答汇总 / <项目> · 需求与问题记录 / N. 【需求】…」
+用户要完整记录 ─────────────────────────────▶ doc_to_notion.py    → 指定页面下的新页面（先 --dry-run 预览）
 ```
+
+脚本在哪里运行取决于安装方式（见「安装」第 3 步）：按项目安装时在 `<项目>/tools/qa_export/`，集中安装时就在本仓库的 `skills/notion-project-sync/kit/`（带 `--home <配置目录>`）。
 
 脚本通过 Notion REST API（固定版本 `2022-06-28`）和你自己创建的 Notion **内部集成**写入。不依赖 Notion MCP，也不依赖 Claude 的 Notion 连接器。Codex 的会话按每轮的用户消息和 `task_complete` 里的最终回答整理（被中断且没续跑的一轮，用已给出的最后一条非过程说明的回复），子代理的会话、Codex 被别的程序当作 MCP 服务调用时的会话（提问来自那个程序，不是用户）不归档，详见 [docs/how-it-works.md](docs/how-it-works.md)。
 
@@ -79,7 +81,7 @@ AI-to-Notion/
 │       ├── SKILL.md                  # Skill 说明（触发条件、规则、流程）
 │       ├── scripts/
 │       │   └── setup_project.py      # 把工具包装进项目，或升级已装的版本
-│       └── kit/                      # 装进项目 tools/qa_export/ 的工具包
+│       └── kit/                      # 工具包：集中安装时直接在这里运行；按项目安装时复制到 <项目>/tools/qa_export/
 │           ├── qa_to_notion.py       # 问答归档（hook、补传、改标题、重建）
 │           ├── record_to_notion.py   # 需求 / 问题 / 决策记录
 │           ├── doc_to_notion.py      # 完整记录文档 / 一次性文档
@@ -99,6 +101,7 @@ AI-to-Notion/
 ├── tests/                            # 离线测试（不访问网络和 Notion）
 ├── tools/build_zip.py                # 规范检查 + 打包 claude.ai 上传用的 zip
 ├── .github/                          # CI、Issue / PR 模板
+├── projects/、.venv/                 # 集中安装时在本机生成：每个项目的配置和密钥、共用的运行环境（已在 .gitignore 里，不会提交）
 ├── CHANGELOG.md  CONTRIBUTING.md  SECURITY.md  LICENSE
 └── README.md
 ```
@@ -110,7 +113,7 @@ AI-to-Notion/
 | Claude Code | CLI 或 VS Code 扩展；开发和验证时用的是 2.1.332。账户 Skill 同步需要 2.1.273 或更新，并用 claude.ai 账户登录 |
 | Codex | 需要支持 hooks 的版本（hooks 默认开启，`[features] hooks = false` 会关掉）；会话格式按 0.155～0.172 的记录核对过 |
 | Python | 3.10 及以上（全部离线测试在 3.10、3.11、3.12、3.13、3.14 上跑过）；需要 `venv` 模块（Ubuntu：`sudo apt install python3-venv`） |
-| 依赖 | `notion-client==3.1.0`，安装时自动装进项目自己的 `tools/qa_export/.venv` |
+| 依赖 | `notion-client==3.1.0`，安装时自动装进虚拟环境：按项目安装是 `tools/qa_export/.venv`，集中安装共用 `<中央目录>/.venv` |
 | Notion | 一个 Notion 账户、一个内部集成（密钥 `ntn_` 开头），以及一个已授权给该集成的「问答汇总」页面 |
 | 操作系统 | 在 Ubuntu 24.04 上完整验证过；macOS、Windows 没有测试过 |
 | 网络 | 安装依赖时访问 PyPI；运行时访问 `api.notion.com` |
@@ -159,7 +162,36 @@ cp -r AI-to-Notion/skills/notion-project-sync ~/.agents/skills/
 
 详细说明和截图位置见 [docs/notion-setup.md](docs/notion-setup.md)。
 
-### 第 3 步：装进项目
+### 第 3 步：选安装方式（集中安装 / 按项目安装）
+
+| | 集中安装（多个项目时推荐） | 按项目安装 |
+|---|---|---|
+| 代码 | 只有一份：仓库克隆里的 `skills/notion-project-sync/kit/` | 每个项目复制一份到 `<项目>/tools/qa_export/` |
+| 运行环境 | 共用 `<中央目录>/.venv` | 每个项目一个 `.venv` |
+| 项目的配置和密钥 | `<中央目录>/projects/<项目名>/`（不进 git） | `<项目>/tools/qa_export/` |
+| 项目里留下的 | 只有 hook、`/save-qa` 等命令、CLAUDE.md / AGENTS.md 约定 | 再加上整个工具目录 |
+| 升级 | 在中央目录 `git pull`，所有项目一起升级 | 每个项目重新运行安装命令 |
+
+`<中央目录>` 是这个仓库的一个克隆。集中安装的准备工作（每台电脑一次）：
+
+```bash
+git clone https://github.com/shenchuangwl/AI-to-Notion.git <中央目录>     # 例如 ~/AI_to_Notion
+mkdir -p <中央目录>/projects                                               # 有这个目录，安装时默认集中安装
+ln -s <中央目录>/skills/notion-project-sync ~/.claude/skills/notion-project-sync   # Claude Code
+ln -s <中央目录>/skills/notion-project-sync ~/.agents/skills/notion-project-sync   # Codex（可选）
+```
+
+如果第 1 步已经用 `cp -r` 复制过，先删掉那份副本再建软链接：`rm -rf ~/.claude/skills/notion-project-sync ~/.agents/skills/notion-project-sync`。否则 `ln -s` 会把链接建在副本里面，生效的仍然是旧副本。
+
+这样所有项目、所有工具用的都是同一份 Skill 和同一份代码。`setup_project.py --list` 列出所有集中安装的项目；项目移动或改名后，在新位置重新运行一次安装命令即可。没有 `projects/` 目录，或 Skill 不在仓库克隆里（例如复制到 `~/.claude/skills/`、从 claude.ai 同步下来）时，自动按项目安装。
+
+**从按项目安装迁移**：对已经按项目安装的项目，运行 `setup_project.py <项目> --layout shared`，最好先加 `--dry-run` 看计划。迁移会做这些事：
+- 把 `.env`、`config.env`、记录约定等配置搬到 `<中央目录>/projects/<项目名>/`；
+- 把项目里 hook、命令、CLAUDE.md 中的旧路径改成新的；
+- 删掉 `<项目>/tools/qa_export/`；
+- 改动前的文件备份在配置目录的 `migration-backup/` 里。
+
+### 第 4 步：装进项目
 
 在项目里对 AI 说「**给当前项目开启 Notion 问答归档**」，Skill 会运行下面这条命令。也可以自己运行：
 
@@ -168,15 +200,16 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent claude \
   --parent "<「问答汇总」页面链接>"
 ```
 
-`--agent`：`claude`（默认）、`codex`、`other`，可以用逗号连写。不写时沿用这个项目上次安装时的选择。
+`--agent`：`claude`（默认）、`codex`、`other`，可以用逗号连写。不写时沿用这个项目上次安装时的选择。`--layout shared|project` 指定安装方式（不写时自动选，见第 3 步）。`--status` 查看某个项目装在哪里、该用什么命令。
 
 `<Skill 目录>`：
 - 方式 A 是 `~/.claude/skills/notion-project-sync`；
 - 方式 B 是 `~/.claude/skills/synced/<账户目录>/notion-project-sync`；
 - 方式 C 是 `~/.agents/skills/notion-project-sync`。
 
-- 本机已经有一个配好的项目时，加 `--env-from <那个项目>/tools/qa_export/.env`，直接复制密钥，不会显示内容。本项目 `.env` 里已经有密钥时不会覆盖，并会提示。
-- 没有配好的项目时，安装完在 `<项目>/tools/qa_export/.env` 里填 `NOTION_TOKEN`，然后再运行一次同一条命令完成检查。
+- 本机已经有一个配好的项目时，加 `--env-from <那个项目的配置目录>/.env`，直接复制密钥，不会显示内容。本项目 `.env` 里已经有密钥时不会覆盖，并会提示。
+- 没有配好的项目时，安装完在配置目录的 `.env` 里填 `NOTION_TOKEN`（路径见安装输出），然后再运行一次同一条命令完成检查。
+- 集中安装时，记录约定的原文会写进项目的 `CLAUDE.md`。原因是 Claude Code 在无界面运行时不加载项目外的 `@` 引入，实测过。改了 `<配置目录>/RECORD_PROMPT.md` 之后，要再运行一次安装命令，`CLAUDE.md` 里那一节才会同步。
 
 装完后，从新会话开始生效：
 - **Claude Code**：重新加载窗口（VS Code：`Developer: Reload Window`）。hook、`/save-qa`、`/save-req` 和 CLAUDE.md 约定随之生效。
@@ -187,12 +220,12 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent claude \
   Codex 在会话开始时加载 hook：安装所在的那个会话不会被自动归档，在之后的新会话里说一次「存一下问答」就会补上（在安装的那个会话里说，只能补上已经结束的轮次）。Codex 在正常退出、归档会话，或没有客户端连接满 30 分钟时触发 SessionEnd；想马上归档也是说「存一下问答」。
 - **其他工具**：约定写在 `AGENTS.md`。工具不读 `AGENTS.md` 时，把其中带 `<!-- notion-project-sync -->` 标记的一节复制到它读取的说明文件里。
 
-在 Codex 等带沙箱的工具里，安装和写 Notion 都要联网（PyPI、`api.notion.com`），还会写 `~/.claude/` 下的归档状态文件；沙箱默认不允许时，按提示批准在沙箱外运行。
+在 Codex 等带沙箱的工具里，安装和写 Notion 都要联网（PyPI、`api.notion.com`），还会写 `~/.claude/` 下的归档状态文件（集中安装时还有项目外的 `<中央目录>`）；沙箱默认不允许时，按提示批准在沙箱外运行。
 
 `setup_project.py` 会做这些事，可以重复执行：
 
-1. 复制工具包到 `<项目>/tools/qa_export/`；`.env`、`config.env`、`RECORD_PROMPT.md`、`tags.json` 不会被覆盖。
-2. 建虚拟环境 `.venv` 并装依赖。
+1. 按项目安装：复制工具包到 `<项目>/tools/qa_export/`。集中安装：不复制代码，只在 `<中央目录>/projects/<项目名>/` 准备配置。`.env`、`config.env`、`RECORD_PROMPT.md`、`tags.json` 都不会被覆盖。
+2. 建虚拟环境并装依赖（集中安装共用 `<中央目录>/.venv`）。
 3. 填写 `.env`（权限 600）。
 4. 运行 `install.py`，按 `--agent` 安装：
    - `claude`：在 `.claude/settings.local.json` 里加入 SessionEnd hook，以及两条 Read 拒绝规则（会话记录、`.env`），改动前备份到 `settings.local.json.bak`；安装 `/save-qa`、`/save-req` 命令；在 `CLAUDE.md` 里追加两节约定。
@@ -203,7 +236,9 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent claude \
 
 ## 配置
 
-### `tools/qa_export/.env`（密钥，AI 不读取）
+配置目录：按项目安装是 `<项目>/tools/qa_export/`，集中安装是 `<中央目录>/projects/<项目名>/`。所有脚本都支持 `--home <配置目录>`，集中安装时命令里都带着它。
+
+### `<配置目录>/.env`（密钥，AI 不读取）
 
 | 变量 | 必填 | 说明 |
 |---|---|---|
@@ -213,10 +248,11 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent claude \
 | `NOTION_REQ_DIR_ID` | 自动 | 记录目录页 ID，第一次写记录时自动填；目标页面改了以后，会自动换到新位置下的目录页 |
 | `NOTION_CODE_PARENT_PAGE_ID` | 否 | `code_sync.py` 的代码页放在哪个页面下（默认同 `NOTION_PARENT_PAGE_ID`） |
 
-### `tools/qa_export/config.env`（项目配置，可直接修改）
+### `<配置目录>/config.env`（项目配置，可直接修改）
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
+| `QA_PROJECT_ROOT` | 空 | 集中安装时由安装程序写入：这份配置属于哪个项目。按项目安装时留空 |
 | `QA_AGENTS` | `claude` | 这个项目用哪些工具（`claude`、`codex`、`other`，逗号分隔）。问答自动归档只处理 `claude` 和 `codex` 的会话（hook 也按它过滤）。一般由安装命令的 `--agent` 设置，`--agent` 是整体替换，不是追加 |
 | `REQ_DIR_TITLE` | `<项目名> · 需求与问题记录` | 记录目录页标题（只在新建目录页时使用，之后可以在 Notion 里直接改名） |
 | `REQ_SCOPE` | `本项目` | 记录范围的说明，例如「web/ 子目录」 |
@@ -227,9 +263,9 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent claude \
 
 每行写成 `名称=值`；注释要单独一行，不能写在值后面。安装命令的 `--dir-title`、`--scope-text`、`--modules`、`--signals`、`--excludes` 只在首次生成这些文件时使用，之后直接改文件。升级时，新版本新增的配置项会自动补到 `config.env` 末尾。
 
-可选：在 `tools/qa_export/` 放一个 `tags.json`（UTF-8 编码），自定义本地副本里的自动标签，格式见 [examples/tags.json](examples/tags.json)。
+可选：在配置目录放一个 `tags.json`（UTF-8 编码），自定义本地副本里的自动标签，格式见 [examples/tags.json](examples/tags.json)。
 
-记录约定 `tools/qa_export/RECORD_PROMPT.md` 在安装时由模板生成。建议在「什么时候记录」一节写清本项目的判断依据，例如哪些目录、端口、专有名词算在范围内。
+记录约定 `<配置目录>/RECORD_PROMPT.md` 在安装时由模板生成（按项目安装时 CLAUDE.md 用 `@` 引入；集中安装时原文写进 CLAUDE.md，改完要再运行一次安装命令）。建议在「什么时候记录」一节写清本项目的判断依据，例如哪些目录、端口、专有名词算在范围内。
 
 ## 使用方法
 
@@ -251,26 +287,26 @@ Skill 通过 `SKILL.md` 里的 `description` 自动触发，比如这样说：
 | `/save-qa [标题]` | 可选：页面标题，不填由 AI 拟定 | 立即同步本项目的问答，并给本次会话的页面起标题（保留编号） |
 | `/save-req [提示]` | 可选：要记录什么 | 把本次对话里的需求 / 问题 / 决策整理成记录 |
 
-Codex 没有这两个命令：说「存一下问答」，AI 会按 `AGENTS.md` 运行 `qa_to_notion.py --current codex --title "<标题>"`；说「记一下」时按记录约定写入。
+Codex 没有这两个命令：说「存一下问答」，AI 会按 `AGENTS.md` 运行 `$QA --current codex --title "<标题>"`；说「记一下」时按记录约定写入。
 
 ### 脚本参数
 
-`PY=tools/qa_export/.venv/bin/python`，在项目根目录运行。所有脚本都支持 `--help`。
+下面的 `$QA`、`$REC`、`$DOC`、`$CODE` 指 `setup_project.py <项目> --status` 给出的命令（项目的 CLAUDE.md / AGENTS.md 里也写着）。按项目安装时形如 `tools/qa_export/.venv/bin/python tools/qa_export/qa_to_notion.py`；集中安装时形如 `<中央目录>/.venv/bin/python <中央目录>/skills/notion-project-sync/kit/qa_to_notion.py --home <配置目录>`。所有脚本都支持 `--help`。
 
 | 脚本 | 常用参数 |
 |---|---|
-| `setup_project.py [项目目录]` | `--agent claude,codex,other`、`--parent 页面链接`、`--env-from 路径`、`--no-records`、`--dry-run`；`--dir-title`、`--scope-text`、`--modules`、`--signals`、`--excludes`（只在首次安装时生效） |
-| `$PY tools/qa_export/qa_to_notion.py` | 不带参数：补传 / 重跑（可重复）；`--dry-run`：只统计（显示「待上传」轮数）、写本地副本；`--check`；`--title 标题`（Codex 里配 `--current codex`：当前会话 = 本项目最近更新的 Codex 会话）；`--retitle`；`--rebuild-stale` / `--rebuild-all`（加 `--dry-run` 先列出会重建和会跳过的页面）；`--full`：保留中间过程文字 |
-| `$PY tools/qa_export/record_to_notion.py` | `--file 文件` 或 `--file -`（标准输入）；`--find 关键词`；`--list`；`--check`；`--flush`；`--dry-run`；`--force-new` |
-| `$PY tools/qa_export/doc_to_notion.py` | `--file 文件`，配合 `--parent 页面 [--title 标题]` 新建子页面，或 `--page 页面 [--top]` 写入已有页面（`--top`：插到第一个块之后）；`--dry-run` |
-| `$PY tools/qa_export/code_sync.py` | `路径…`、`--ext .py .md`、`--exclude 目录`、`--dry-run`。可选功能，把代码文件同步成页面；不同步 `.env`、`config.env`、点文件和本地副本，上传前打码 |
+| `setup_project.py [项目目录]` | `--status`（看装在哪里、用什么命令）、`--layout shared|project`、`--agent claude,codex,other`、`--parent 页面链接`、`--env-from 路径`、`--no-records`、`--dry-run`；`--dir-title`、`--scope-text`、`--modules`、`--signals`、`--excludes`（只在首次安装时生效） |
+| `$QA`（qa_to_notion.py） | 不带参数：补传 / 重跑（可重复）；`--dry-run`：只统计（显示「待上传」轮数）、写本地副本；`--check`；`--title 标题`（Codex 里配 `--current codex`：当前会话 = 本项目最近更新的 Codex 会话）；`--retitle`；`--rebuild-stale` / `--rebuild-all`（加 `--dry-run` 先列出会重建和会跳过的页面）；`--full`：保留中间过程文字 |
+| `$REC`（record_to_notion.py） | `--file 文件` 或 `--file -`（标准输入）；`--find 关键词`；`--list`；`--check`；`--flush`；`--dry-run`；`--force-new` |
+| `$DOC`（doc_to_notion.py） | `--file 文件`，配合 `--parent 页面 [--title 标题]` 新建子页面，或 `--page 页面 [--top]` 写入已有页面（`--top`：插到第一个块之后）；`--dry-run` |
+| `$CODE`（code_sync.py） | `路径…`、`--ext .py .md`、`--exclude 目录`、`--dry-run`。可选功能，把代码文件同步成页面；不同步 `.env`、`config.env`、点文件和本地副本，上传前打码 |
 
 ### 输入输出示例
 
 **写一条记录**（这类内容通常由 AI 按约定自动生成；字段和模板见 `RECORD_PROMPT.md`，更多示例在 [examples/](examples/)）：
 
 ```bash
-$PY tools/qa_export/record_to_notion.py --file - <<'REC_EOF'
+$REC --file - <<'REC_EOF'
 ---
 类型: 问题
 标题: 登录接口在高并发下偶发 502
@@ -309,7 +345,7 @@ REC_EOF
 **完整记录文档**：先预览，确认后再写入：
 
 ```bash
-$PY tools/qa_export/doc_to_notion.py --file <你的文档>.md --parent "<页面链接>" --dry-run   # 示例文档见本仓库 examples/full-record-doc.md
+$DOC --file <你的文档>.md --parent "<页面链接>" --dry-run   # 示例文档见本仓库 examples/full-record-doc.md
 ```
 
 ```
@@ -328,7 +364,7 @@ $PY tools/qa_export/doc_to_notion.py --file <你的文档>.md --parent "<页面�
 1. **装 Skill**：见「安装」第 1 步，例如 `mkdir -p ~/.claude/skills && cp -r AI-to-Notion/skills/notion-project-sync ~/.claude/skills/`。
 2. **在新项目里开启归档**：在 Claude Code 里说：
 
-   > 请给当前项目开启 Notion 问答自动归档，以及需求 / 问题 / 决策记录。Notion 凭据从 `<已配好的项目>/tools/qa_export/.env` 复制，「问答汇总」用这个页面：`<链接>`。记录模块用「前端、后端、测试、其他」。
+   > 请给当前项目开启 Notion 问答自动归档，以及需求 / 问题 / 决策记录。Notion 凭据从 `<已配好的项目的配置目录>/.env` 复制，「问答汇总」用这个页面：`<链接>`。记录模块用「前端、后端、测试、其他」。
 
    Claude 加载 Skill，运行 `setup_project.py`，然后报告两项检查都通过、记录目录页会在第一次写记录时创建，并提醒你重新加载窗口。
 3. **正常开发**：比如说「我们确定一个需求：加一个导出为 Markdown 的按钮……请记下来」。Claude 会先用 `--find` 查重，再写入记录，并在回答末尾加一行：
@@ -350,14 +386,14 @@ $PY tools/qa_export/doc_to_notion.py --file <你的文档>.md --parent "<页面�
 | 会话结束后没有归档（Claude Code） | 没重新加载窗口；VS Code 被强制关闭时 SessionEnd 可能不触发 | 重新加载窗口；运行 `/save-qa` 补齐；看 `~/.claude/qa_notion.log` |
 | 会话结束后没有归档（Codex） | 项目没有被信任（`codex exec` 会提示「Untrusted project-local configuration is disabled」）、hook 还没在 `/hooks` 里信任，或 hooks 被关掉 | 信任项目（交互式打开时答应提示，或 `codex exec --trust`），再在 `/hooks` 里信任 hook；检查 `~/.codex/config.toml` 没有 `hooks = false`；用 `qa_to_notion.py --current codex --title …` 补齐；看 `~/.claude/qa_notion.log` |
 | Codex 里运行脚本报网络错误，或写不了 `~/.claude/` | Codex 沙箱默认不联网，只能写项目目录 | 批准这条命令在沙箱外运行 |
-| Codex 升级后归档的轮数变少 | OpenAI 说明 Codex 的会话记录格式不是稳定接口 | 用 `qa_to_notion.py --dry-run` 看解析出的轮数；请提 Issue，附上 Codex 版本号 |
+| Codex 升级后归档的轮数变少 | OpenAI 说明 Codex 的会话记录格式不是稳定接口 | 用 `$QA --dry-run` 看解析出的轮数；请提 Issue，附上 Codex 版本号 |
 | `记录未保存，请修改后重试` | 字段不合格（类型、模块不在可选范围等） | 按提示改正后重试；可选模块在 `config.env` 的 `REQ_MODULES` |
-| `已暂存` | Notion 暂时不可用 | 恢复后运行 `record_to_notion.py --flush` |
+| `已暂存` | Notion 暂时不可用 | 恢复后运行 `$REC --flush` |
 | 安装时报 `工具包不完整` | Skill 目录缺文件（例如上传时丢了文件） | 重新复制或上传完整的 Skill；本仓库不使用以 `.` 开头的文件，因为 claude.ai 上传时会丢掉它们 |
 | `/skills` 里有两个 notion-project-sync | 本机和账户各有一份 | 本机版本占用短名；保留一份即可，或保证两份内容一致 |
 | 重建命令跳过了一些页面 | 会话文件已被清理（Claude Code 默认约 30 天）、页面含手动内容，或属于别的项目 | 这是保护，不是错误；这些页面不会被改动 |
 | 创建虚拟环境失败 | 系统没有 `venv` 模块 | Ubuntu：`sudo apt install python3-venv`，然后重新运行安装命令（失败时留下的半成品会被自动清理或重建） |
-| 想先看重建会动哪些页面 | — | `qa_to_notion.py --rebuild-all --dry-run` 只列出会重建和会跳过的页面，不做改动 |
+| 想先看重建会动哪些页面 | — | `$QA --rebuild-all --dry-run` 只列出会重建和会跳过的页面，不做改动 |
 
 ## 限制与未验证事项
 

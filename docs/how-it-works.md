@@ -5,9 +5,9 @@
 | 部分 | 位置 | 作用 |
 |---|---|---|
 | Skill | `~/.claude/skills/`、`~/.agents/skills/` 等工具的 Skill 目录 | 告诉 AI 何时、如何使用，并负责把工具包装进项目 |
-| 工具包 | `<项目>/tools/qa_export/` | 每个项目一份，有自己的 `.venv`、`.env` 和 `config.env`（`QA_AGENTS` 记下用哪些工具） |
+| 工具包 | 集中安装：代码就是 Skill 的 `kit/`，共用 `<中央目录>/.venv`，每个项目的配置在 `<中央目录>/projects/<项目名>/`；按项目安装：`<项目>/tools/qa_export/`，代码、`.venv` 和配置都在里面 | 配置目录里有 `.env`、`config.env`（`QA_AGENTS` 记下用哪些工具，集中安装时 `QA_PROJECT_ROOT` 记下属于哪个项目）、记录约定、`tags.json`；集中安装时所有命令都带 `--home <配置目录>` |
 | hook | Claude Code：`<项目>/.claude/settings.local.json`；Codex：`<项目>/.codex/hooks.json` | SessionEnd 时运行 `qa_to_notion.py --hook` |
-| 约定 | Claude Code：`<项目>/CLAUDE.md`（`@` 引入记录约定）；Codex 等：`<项目>/AGENTS.md`（写明去读记录约定）；记录约定本身是 `tools/qa_export/RECORD_PROMPT.md` | 告诉 AI 什么时候写记录、怎么写 |
+| 约定 | Claude Code：`<项目>/CLAUDE.md`（按项目安装时 `@` 引入记录约定；集中安装时把约定原文写进 CLAUDE.md，因为无界面运行时不加载项目外的 `@` 引入）；Codex 等：`<项目>/AGENTS.md`（写明去读记录约定）；记录约定本身是 `tools/qa_export/RECORD_PROMPT.md` | 告诉 AI 什么时候写记录、怎么写 |
 | 状态 | `~/.claude/qa_notion_state.json` | 本机所有项目共用：每个页面属于哪个父页面和项目、已上传哪些轮次 |
 | 日志 | `~/.claude/qa_notion.log` | hook 后台上传的输出 |
 
@@ -34,8 +34,8 @@
 
 ## 安全设计
 
-- **密钥**：只放在 `tools/qa_export/.env`（权限 600），只有脚本读取。
-  - Skill 和约定（CLAUDE.md / AGENTS.md）都要求 AI 不读、不显示这个文件。Claude Code 还会在项目设置里加 `Read(**/tools/qa_export/.env)` 拒绝规则；本 Skill 没有为 Codex 配置按文件禁读：Codex 的 permissions 配置里有 filesystem deny_read，由沙箱执行（未验证；在 danger-full-access 下不起作用），所以实际靠 AGENTS.md 约定。
+- **密钥**：只放在配置目录的 `.env`（权限 600），只有脚本读取。
+  - Skill 和约定（CLAUDE.md / AGENTS.md）都要求 AI 不读、不显示这个文件。Claude Code 还会在项目设置里加拒绝规则（按项目安装：`Read(**/tools/qa_export/.env)`；集中安装：`Read(<中央目录>/projects/**/.env)`）；本 Skill 没有为 Codex 配置按文件禁读：Codex 的 permissions 配置里有 filesystem deny_read，由沙箱执行（未验证；在 danger-full-access 下不起作用），所以实际靠 AGENTS.md 约定。
   - 拒绝规则挡得住 Read 工具和点名读取这个文件的命令，挡不住 `grep -r` 这类不点名的命令，也挡不住自己去打开文件的脚本。需要强制隔离时，请开启 Claude Code 的沙箱（sandbox）。
   - `setup_project.py --env-from` 在文件之间复制密钥，不会打印出来。
 - **会话记录**：只由脚本解析。Claude Code 安装时加 `Read(~/.claude/projects/**/*.jsonl)` 拒绝规则；同时选了 `codex` 时，Claude Code 还会禁读 `~/.codex/sessions/**` 和 `~/.codex/archived_sessions/**`。Codex 这边靠 AGENTS.md 约定（原因同上）。

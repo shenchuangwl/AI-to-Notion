@@ -4,6 +4,20 @@
 
 ## [未发布]
 
+## [1.2.0] - 2026-11-29
+
+### 新增
+- **集中安装**（`setup_project.py --layout shared`）：代码只有一份（Skill 的 `kit/`），共用 `<中央目录>/.venv`，每个项目的配置和密钥放在 `<中央目录>/projects/<项目名>/`，项目里只留 hook、命令和 CLAUDE.md / AGENTS.md 约定。`<中央目录>` 是仓库克隆；有 `projects/` 目录时默认集中安装。升级时在中央目录 `git pull`。
+- 所有脚本支持 `--home <配置目录>`；`config.env` 新增 `QA_PROJECT_ROOT`（集中安装时由安装程序写入）。
+- **迁移**：已按项目安装的项目加 `--layout shared`，配置和密钥搬到中央目录，项目里 hook、命令、CLAUDE.md、记录约定中的旧路径改写，删除 `<项目>/tools/qa_export/`，改动前的文件备份在配置目录的 `migration-backup/`。
+- `setup_project.py --status`：查看项目装在哪里、该用什么命令。
+
+### 修正
+- 已有的 hook 指向旧路径时，重新安装会就地更新命令（以前只要有 qa_to_notion.py 的 hook 就不改）。
+
+### 说明
+- 集中安装时记录约定的原文写进项目 CLAUDE.md（带标记，重新运行安装命令时从配置目录同步）：实测 Claude Code 在无界面运行时不加载项目外的 `@` 引入（绝对路径、`~` 路径、指向项目外的软链接都不行）。
+
 ## [1.1.0] - 2026-11-29
 
 ### 新增

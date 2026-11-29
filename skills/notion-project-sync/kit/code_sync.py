@@ -104,13 +104,15 @@ def code_blocks(text: str, lang: str) -> list[dict]:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description="把代码文件同步成 Notion 页面")
+    ap = argparse.ArgumentParser(description="把代码文件同步成 Notion 页面", allow_abbrev=False)
     ap.add_argument("paths", nargs="+")
     ap.add_argument("--ext", nargs="*", default=[], help="只同步这些后缀，如 .py .yaml")
     ap.add_argument("--exclude", nargs="*", default=[], help="额外排除的目录名")
     ap.add_argument("--root", default=".", help="计算页面标题用的相对根目录")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--home", default="", help="数据目录（集中安装时每个项目一个，放 .env / config.env / 记录约定）")
     a = ap.parse_args()
+    qa.check_home_arg(a.home)
     qa.load_env()
 
     parent = qa.page_id_from(os.environ.get("NOTION_CODE_PARENT_PAGE_ID") or os.environ.get("NOTION_PARENT_PAGE_ID", ""))
