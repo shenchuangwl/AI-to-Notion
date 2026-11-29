@@ -110,6 +110,7 @@ def main() -> None:
     ap.add_argument("--exclude", nargs="*", default=[], help="额外排除的目录名")
     ap.add_argument("--root", default=".", help="计算页面标题用的相对根目录")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--home", default="", help="数据目录（集中安装时每个项目一个，放 .env / config.env / 记录约定）")
     a = ap.parse_args()
     qa.load_env()
 

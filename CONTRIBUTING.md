@@ -10,7 +10,7 @@ cd AI-to-Notion
 python3 -m venv .venv && .venv/bin/pip install -r skills/notion-project-sync/kit/requirements.txt
 ```
 
-在本机试用改动：先 `mkdir -p ~/.claude/skills`，再把 `skills/notion-project-sync` 复制（或软链接）到 `~/.claude/skills/`（Codex 是 `~/.agents/skills/`），然后在一个测试项目里运行 `setup_project.py --agent <claude|codex|other>`。
+在本机试用改动：先 `mkdir -p ~/.claude/skills`，再把 `skills/notion-project-sync` 复制（或软链接）到 `~/.claude/skills/`（Codex 是 `~/.agents/skills/`），然后在一个测试项目里运行 `setup_project.py --agent <claude|codex|other>`（集中安装加 `--layout shared`）。`tests/run_all.py` 会把 `NOTION_SYNC_CENTRAL` 设成临时目录，测试不会碰到你本机真实的 `projects/`；单独运行某个测试文件时请自己设置它。
 
 ## 提交前必须通过
 

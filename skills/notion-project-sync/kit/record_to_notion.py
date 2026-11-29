@@ -5,7 +5,7 @@ record_to_notion.py：把项目里的需求 / 问题 / 决策记录写入 Notion
 记录由 AI 按记录约定（config.env 的 REQ_PROMPT_FILE，默认 RECORD_PROMPT.md）写成 Markdown，本脚本负责：
 校验字段 → 打码 → 在 Notion 记录目录页（标题见 config.env 的 REQ_DIR_TITLE）下新建或更新一页 → 写本地副本。
 纯页面、不用数据库（与「问答汇总」一致，同步到 Obsidian 后是干净的 Markdown）。
-Notion 密钥只从 tools/qa_export/.env 读取，AI 不接触密钥，也不直接调 Notion API。
+Notion 密钥只从工具配置目录的 .env 读取（按项目安装是 tools/qa_export/，集中安装是 <中央目录>/projects/<项目>/），AI 不接触密钥，也不直接调 Notion API。
 
 每条记录一页，标题「N. 【问题】标题 · BUG-20261129-01」；页首一行状态，正文按模板分节；
 用编号更新时：页首状态行原地改写，进展以「更新 · 时间」追加在页尾。
@@ -52,7 +52,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import qa_to_notion as qa  # noqa: E402  复用 .env 读写、打码、Markdown→blocks、分批、Notion 客户端、文件锁
 
-PROJECT_ROOT = HERE.parent.parent
+PROJECT_ROOT = qa.PROJECT_ROOT  # 集中安装时来自 config.env 的 QA_PROJECT_ROOT
 MAX_TITLE, WARN_BODY, MAX_BODY = 80, 6000, 20000
 
 TYPES = {"需求": "REQ", "问题": "BUG", "决策": "DEC"}
@@ -607,6 +607,7 @@ def main() -> None:
     g.add_argument("--flush", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force-new", action="store_true", help="允许新建与已有记录同名的记录")
+    ap.add_argument("--home", default="", help="数据目录（集中安装时每个项目一个，放 .env / config.env / 记录约定）")
     a = ap.parse_args()
     qa.load_env()
     configure()

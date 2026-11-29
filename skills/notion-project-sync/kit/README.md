@@ -75,19 +75,19 @@ AI 的最终回答
 - Codex：说「存一下问答」，AI 按 AGENTS.md 运行 `qa_to_notion.py --current codex --title "<标题>"`；说「记一下」时按记录约定写入
 - 页面在 Notion 里改名、移动都可以，脚本不会覆盖手动标题
 
-## 六、维护命令（在项目根目录运行，`PY=tools/qa_export/.venv/bin/python`）
+## 六、维护命令（`$QA`、`$REC`、`$CODE` 是 `setup_project.py <项目> --status` 给出的命令；按项目安装形如 `tools/qa_export/.venv/bin/python tools/qa_export/qa_to_notion.py`，集中安装带 `--home <配置目录>`）
 
 | 命令 | 作用 |
 |---|---|
-| `$PY tools/qa_export/qa_to_notion.py --check` | 检查密钥和「问答汇总」页面 |
-| `$PY tools/qa_export/qa_to_notion.py [--dry-run]` | 补传 / 重跑（可重复执行，不会重复）；`--dry-run` 只统计「待上传」轮数、写本地副本 |
-| `$PY tools/qa_export/qa_to_notion.py --retitle` | 按自动标题规则重算标题（不动手动改过的） |
-| `$PY tools/qa_export/qa_to_notion.py --rebuild-stale` | 解析规则改进后，按原编号重建受影响的页面 |
-| `$PY tools/qa_export/qa_to_notion.py --rebuild-all` | 按原编号重建本项目的全部页面（恢复侧边栏顺序） |
+| `$QA --check` | 检查密钥和「问答汇总」页面 |
+| `$QA [--dry-run]` | 补传 / 重跑（可重复执行，不会重复）；`--dry-run` 只统计「待上传」轮数、写本地副本 |
+| `$QA --retitle` | 按自动标题规则重算标题（不动手动改过的） |
+| `$QA --rebuild-stale` | 解析规则改进后，按原编号重建受影响的页面 |
+| `$QA --rebuild-all` | 按原编号重建本项目的全部页面（恢复侧边栏顺序） |
 | | 重建前可加 `--dry-run` 预览。只动本项目的页面（被移到别的父页面下的也算，在原处重建），且会话文件还在、没有手动内容；含手动内容和会话文件已不在的页面会列出，别的项目的页面直接忽略 |
-| `$PY tools/qa_export/record_to_notion.py --check` | 检查记录的目标页面 |
-| `$PY tools/qa_export/record_to_notion.py --file F [--dry-run] [--force-new]`、`--find`、`--list`、`--init`、`--flush` | 写入 / 只校验 / 允许同名新建；查找；列表；建目录页；重传暂存 |
-| `$PY tools/qa_export/code_sync.py src/ --ext .py` | 把代码文件同步到 Notion（不传 `.env` 等本机文件，上传前打码） |
+| `$REC --check` | 检查记录的目标页面 |
+| `$REC --file F [--dry-run] [--force-new]`、`--find`、`--list`、`--init`、`--flush` | 写入 / 只校验 / 允许同名新建；查找；列表；建目录页；重传暂存 |
+| `$CODE src/ --ext .py` | 把代码文件同步到 Notion（不传 `.env` 等本机文件，上传前打码） |
 | 再运行一次 `setup_project.py` | 升级到 Skill 里的最新版本：覆盖工具包代码；`.env`、`RECORD_PROMPT.md`、CLAUDE.md 里已有的一节不动；`config.env` 只补新配置项（`--agent` 会改 `QA_AGENTS`）；AGENTS.md 里带标记的一节按新版本更新 |
 
 后台日志：`~/.claude/qa_notion.log`；状态：`~/.claude/qa_notion_state.json`（本机所有项目共用）。

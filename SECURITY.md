@@ -6,11 +6,11 @@
 
 ## 设计上的安全边界
 
-- Notion 密钥只保存在项目的 `tools/qa_export/.env`（权限 600）。约定要求 AI 不读取这个文件；Claude Code 安装时还会写入 `Read(**/tools/qa_export/.env)` 拒绝规则，本 Skill 没有为 Codex 配置按文件禁读（Codex 的 permissions 里有 filesystem deny_read，由沙箱执行，未验证，在 danger-full-access 下不起作用），所以靠约定。拒绝规则挡得住 Read 工具和点名读取这个文件的命令，挡不住 `grep -r` 这类不点名的命令，也挡不住自己去打开文件的脚本；需要强制隔离时，请开启 Claude Code 的沙箱（sandbox）。
+- Notion 密钥只保存在配置目录的 `.env`（权限 600）：按项目安装是 `<项目>/tools/qa_export/.env`，集中安装是 `<中央目录>/projects/<项目名>/.env`（`projects/` 在 .gitignore 里，不要把它提交到任何仓库）。约定要求 AI 不读取这个文件；Claude Code 安装时还会写入 `Read(**/tools/qa_export/.env)` 拒绝规则，本 Skill 没有为 Codex 配置按文件禁读（Codex 的 permissions 里有 filesystem deny_read，由沙箱执行，未验证，在 danger-full-access 下不起作用），所以靠约定。拒绝规则挡得住 Read 工具和点名读取这个文件的命令，挡不住 `grep -r` 这类不点名的命令，也挡不住自己去打开文件的脚本；需要强制隔离时，请开启 Claude Code 的沙箱（sandbox）。
 - 会话原始记录（Claude Code 的 `~/.claude/projects/**/*.jsonl`、Codex 的 `~/.codex/sessions/**/*.jsonl`）只由脚本解析；Claude Code 安装时会写入对应的 Read 拒绝规则（同时选了 `codex` 时也包括 Codex 的两个目录），Codex 本身靠 AGENTS.md 约定。
 - 写入 Notion 和本地副本前会自动打码（规则见 `kit/qa_to_notion.py` 的 `SECRET_PATTERNS`）。打码只是兜底，不能代替「不要把密钥贴进对话」。
 - 本地副本 `docs/qa-logs/`、`docs/req-logs/` 和工具目录会被加入 `.gitignore`。提交前请确认没有把它们加进仓库。
 
 ## 如果密钥泄露了
 
-在 Notion 集成管理页面重新生成密钥（或删掉这个集成），然后更新每个项目的 `tools/qa_export/.env`。
+在 Notion 集成管理页面重新生成密钥（或删掉这个集成），然后更新每个项目配置目录里的 `.env`。

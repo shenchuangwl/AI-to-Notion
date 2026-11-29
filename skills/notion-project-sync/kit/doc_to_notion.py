@@ -78,6 +78,7 @@ def main() -> None:
     ap.add_argument("--title", default="", help="新建页面的标题（默认取文档第一行 # 标题）")
     ap.add_argument("--top", action="store_true", help="与 --page 一起用：插到页首而不是末尾")
     ap.add_argument("--dry-run", action="store_true", help="只预览，不写入")
+    ap.add_argument("--home", default="", help="数据目录（集中安装时每个项目一个，放 .env / config.env / 记录约定）")
     a = ap.parse_args()
     qa.load_env()
     if a.page and a.title:

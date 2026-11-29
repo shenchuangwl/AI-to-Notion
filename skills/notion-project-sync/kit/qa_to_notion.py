@@ -41,8 +41,40 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
-PROJECT_ROOT = HERE.parent.parent  # 工具放在 <项目>/tools/qa_export/
+CODE_DIR = Path(__file__).resolve().parent  # 代码所在目录（Skill 的 kit/，或按项目安装时的 <项目>/tools/qa_export/）
+
+
+def arg_home() -> str:
+    """数据目录：命令行的 --home（集中安装时每个项目一个目录，放 .env / config.env / 记录约定 / tags.json）。
+    在 import 时就要用到，所以直接从 sys.argv 里取；不给时数据和代码在同一个目录（按项目安装）。"""
+    argv = sys.argv[1:]
+    for i, a in enumerate(argv):
+        if a == "--home" and i + 1 < len(argv):
+            return argv[i + 1]
+        if a.startswith("--home="):
+            return a.split("=", 1)[1]
+    return os.environ.get("QA_HOME", "")
+
+
+def _file_value(f: Path, key: str) -> str:
+    try:
+        for line in f.read_text(encoding="utf-8").splitlines():
+            k, sep, v = line.strip().partition("=")
+            if sep and not k.startswith("#") and k.strip() == key:
+                return v.strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
+HOME_ARG = arg_home()
+HERE = Path(HOME_ARG).expanduser().resolve() if HOME_ARG else CODE_DIR  # 数据目录
+SHARED = HERE != CODE_DIR  # 集中安装：代码在 Skill 里，数据在 <中央目录>/projects/<项目>/
+# 项目根目录：集中安装时写在 config.env 的 QA_PROJECT_ROOT；按项目安装时就是 <项目>/tools/qa_export/ 往上两级
+_ROOT = os.environ.get("QA_PROJECT_ROOT", "") or _file_value(HERE / "config.env", "QA_PROJECT_ROOT")
+PROJECT_ROOT = Path(_ROOT).expanduser().resolve() if _ROOT else HERE.parent.parent
+if SHARED and not _ROOT:
+    sys.exit(f"{HERE / 'config.env'} 里没有 QA_PROJECT_ROOT：集中安装的配置目录要通过 setup_project.py 生成")
 ENV_FILE = HERE / ".env"            # 密钥（AI 不读取）
 CONFIG_FILE = HERE / "config.env"   # 不含密钥的项目配置（记录目录页标题、模块等，可以直接查看和修改）
 CLAUDE_HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
@@ -1206,7 +1238,8 @@ def run_hook() -> None:
         kw["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kw["start_new_session"] = True
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--transcript", tp], **kw)
+    child = [sys.executable, str(Path(__file__).resolve())] + (["--home", str(HERE)] if SHARED else []) + ["--transcript", tp]
+    subprocess.Popen(child, **kw)
 
 
 def explain_api_error(e: Exception, what: str) -> str:
@@ -1231,6 +1264,7 @@ def _run_check() -> None:
     c = notion()
     me = c.users.me()
     print(f"Token 正常：{me.get('name') or me.get('id')}")
+    print(f"项目：{PROJECT_ROOT} ｜ 配置目录：{HERE}（{'集中安装' if SHARED else '按项目安装'}）")
     parent = parent_page()
     p = c.pages.retrieve(page_id=parent)
     name = "".join(t.get("plain_text", "") for v in p.get("properties", {}).values()
@@ -1247,6 +1281,7 @@ def main() -> None:
     ap.add_argument("--project", default="", help="项目目录（默认是工具所在的项目根目录）")
     ap.add_argument("--transcript")
     ap.add_argument("--hook", action="store_true")
+    ap.add_argument("--home", default="", help="数据目录（集中安装时每个项目一个，放 .env / config.env / 记录约定）")
     ap.add_argument("--agents", default="", help="只归档这些工具的会话（claude,codex），不看 config.env 的 QA_AGENTS")
     ap.add_argument("--init", action="store_true", help="同 --check（页面模式不需要建数据库）")
     ap.add_argument("--check", action="store_true")
