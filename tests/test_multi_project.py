@@ -21,7 +21,7 @@ assert qa.next_number(Kids({}), B, st) == 4
 assert qa.next_number(Kids({}), A, st) == 21                                     # 预留号也只算本父页面
 assert qa.next_number(Kids({B: [{"type": "child_page", "id": "x", "child_page": {"title": "7. 手建"}}]}), B, st) == 8
 
-# 2) 重建只动本项目、本父页面、没有手动内容的页面
+# 2) 重建只动本项目、没有手动内容的页面（本项目的页面换了父页面也算，在原处重建）
 class FakeR:
     def __init__(s): s.pages = s; s.archived = []
     def retrieve(s, page_id): return {"properties": {}, "archived": False}

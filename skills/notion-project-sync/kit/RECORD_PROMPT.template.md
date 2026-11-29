@@ -1,6 +1,6 @@
 # 需求 / 问题 / 决策 自动记录约定
 
-> 本文件经 CLAUDE.md 引入，每个会话自动生效。
+> Claude Code 经 CLAUDE.md 引入本文件，每个会话自动生效；Codex 等工具按 AGENTS.md 的说明来读本文件。
 > 记录写到 Notion「问答汇总」下的目录页「{{DIRTITLE}}」（每条一页，纯页面，不用数据库；会同步到 Obsidian）。
 > 范围、目录页标题、模块在 `tools/qa_export/config.env` 里改；换存放位置：在 `.env` 填 `NOTION_REQ_PAGE_ID=<页面链接>`。
 
@@ -47,7 +47,7 @@
    - 成功 → 在最终回答末尾加一行：`📌 已记录：<编号>「<标题>」→ <链接>`
    - 报「记录未保存，请修改后重试」→ 按提示改正，重试一次
    - 报「已暂存」或仍然失败 → 如实转述；不要改用别的方式写 Notion
-5. **禁止**：读取或显示 `tools/qa_export/.env`；用 curl、Notion MCP 或其他方式直接调 Notion API 写这些记录；打开 `~/.claude/projects/` 下的会话记录。
+5. **禁止**：读取或显示 `tools/qa_export/.env`；用 curl、Notion MCP 或其他方式直接调 Notion API 写这些记录；打开 `{{CLAUDE_HOME}}/projects/`、`{{CODEX_HOME}}/sessions/`、`{{CODEX_HOME}}/archived_sessions/` 下的会话记录。
 
 ## 三、内容格式
 

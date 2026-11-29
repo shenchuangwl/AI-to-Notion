@@ -8,13 +8,15 @@ setup_project.py：把 notion-project-sync 的工具包装进一个项目（或�
   --parent 页面链接       「问答汇总」页面（写入 .env 的 NOTION_PARENT_PAGE_ID）
   --env-from 路径         从另一个项目已配好的 tools/qa_export/.env 复制 NOTION_TOKEN
                           （没给 --parent 时也复制 NOTION_PARENT_PAGE_ID）；只在本项目还没填时复制，不显示内容
+  --agent 工具            claude（Claude Code，默认）/ codex / other（其他支持 Agent Skills 的工具），可用逗号连写，
+                          如 claude,codex（整体替换上次的选择）；不给时沿用这个项目上次安装时的选择
   --no-records            不装需求 / 问题 / 决策记录
   --dir-title / --scope-text / --modules / --signals / --excludes
                           首次安装时的记录配置，传给 install.py
   --dry-run               只显示会做什么
 
 会做的事：复制工具到 <项目>/tools/qa_export/（.env、config.env、记录约定等本机文件不覆盖）→
-建虚拟环境 .venv 并装依赖 → 填 .env → 运行 install.py（hook、命令、CLAUDE.md、.gitignore）→ 检查 Notion 连接。
+建虚拟环境 .venv 并装依赖 → 填 .env → 运行 install.py（按 --agent 装 hook、命令、CLAUDE.md / AGENTS.md、.gitignore）→ 检查 Notion 连接。
 密钥只在文件之间复制，不会打印出来。
 """
 from __future__ import annotations
@@ -74,10 +76,14 @@ def run(cmd: list[str], cwd: Path | None = None) -> int:
 
 def main() -> None:
     sys.stdout.reconfigure(line_buffering=True)  # 和子进程的输出按顺序显示
+    if sys.version_info < (3, 10):
+        sys.exit(f"需要 Python 3.10 或更新（当前 {sys.version.split()[0]}）。macOS 自带的 python3 是 3.9："
+                 "请安装新版 Python，再用 python3.12 之类的命令运行本脚本")
     ap = argparse.ArgumentParser(description="把 notion-project-sync 工具包装进项目")
     ap.add_argument("project", nargs="?", default=".")
     ap.add_argument("--parent", default="")
     ap.add_argument("--env-from", default="")
+    ap.add_argument("--agent", default="")
     ap.add_argument("--no-records", action="store_true")
     for opt in ("--dir-title", "--scope-text", "--modules", "--signals", "--excludes"):
         ap.add_argument(opt, default="")
@@ -115,6 +121,9 @@ def main() -> None:
     if py.exists() and subprocess.call([str(py), "-m", "pip", "--version"], **quiet) != 0:
         print("- 虚拟环境不完整（没有 pip），重新创建")
         shutil.rmtree(venv, ignore_errors=True)
+    elif py.exists() and subprocess.call([str(py), "-c", "import sys; sys.exit(sys.version_info < (3, 10))"], **quiet) != 0:
+        print("- 虚拟环境的 Python 低于 3.10，用当前的 Python 重新创建")
+        shutil.rmtree(venv, ignore_errors=True)
     if not py.exists():
         if run([sys.executable, "-m", "venv", str(venv)]) != 0:
             shutil.rmtree(venv, ignore_errors=True)  # 删掉半成品，装好 venv 模块后重跑即可
@@ -146,6 +155,8 @@ def main() -> None:
         print(f"- NOTION_PARENT_PAGE_ID = {page_id(a.parent)}")
 
     inst = [str(py), str(dest / "install.py")]
+    if a.agent:
+        inst += ["--agent", a.agent]
     if a.no_records:
         inst.append("--no-records")
     for opt in ("dir_title", "scope_text", "modules", "signals", "excludes"):
@@ -154,11 +165,12 @@ def main() -> None:
     if run(inst) != 0:
         sys.exit("install.py 运行失败，见上面的输出")
 
+    agents = [x for x in re.split(r"[,，、\s]+", env_value(dest / "config.env", "QA_AGENTS").lower()) if x] or ["claude"]
     ready = env_value(env, "NOTION_TOKEN") and env_value(env, "NOTION_PARENT_PAGE_ID")
     print("\n===== 检查 =====")
     if not ready:
-        print(f"Notion 还没配置：请在 {env} 填写 NOTION_TOKEN 和 NOTION_PARENT_PAGE_ID，然后运行：\n"
-              f"  {py} {dest / 'qa_to_notion.py'} --check")
+        need = [k for k in ("NOTION_TOKEN", "NOTION_PARENT_PAGE_ID") if not env_value(env, k)]
+        print(f"Notion 还没配置：请在 {env} 填写 {'、'.join(need)}，然后再运行一次本命令完成检查")
         return
     ok = run([str(py), str(dest / "qa_to_notion.py"), "--check"]) == 0
     if not a.no_records:
@@ -167,8 +179,15 @@ def main() -> None:
         print("\n✗ 安装好了，但 Notion 检查没通过，见上面的输出。改好 .env 或页面授权后重新运行本命令。")
         sys.exit(1)
     print("\n✓ 安装完成，Notion 连接正常。")
-    print(f"补传历史会话：先 {py} {dest / 'qa_to_notion.py'} --dry-run 看数量（「待上传」是还没传过的轮次），确认后去掉 --dry-run")
-    print("然后重新加载 Claude Code 窗口（VS Code：Developer: Reload Window），hook 和命令才生效。")
+    if "claude" in agents or "codex" in agents:
+        print(f"补传历史会话：先 {py} {dest / 'qa_to_notion.py'} --dry-run 看数量（「待上传」是还没传过的轮次），确认后去掉 --dry-run")
+    if "claude" in agents:
+        print("Claude Code：重新加载窗口（VS Code：Developer: Reload Window），hook 和命令才生效。")
+    if "codex" in agents:
+        print("Codex：先信任这个项目（第一次打开时答应信任提示，或 codex exec --trust），再运行 /hooks 审核并信任"
+              " SessionEnd hook（qa_to_notion.py --hook），之后会话结束才会自动归档。")
+    if agents == ["other"]:
+        print("其他工具：没有问答自动归档；记录和文档按 AGENTS.md 里的约定使用。")
 
 
 if __name__ == "__main__":

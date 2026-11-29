@@ -1,23 +1,31 @@
 #!/usr/bin/env python3
 """
-install.py：安装「Claude Code 问答 → Notion」归档（工具放在 <项目>/tools/qa_export/）。
+install.py：安装「AI 编程工具的问答 / 记录 → Notion」（工具放在 <项目>/tools/qa_export/）。
 
-  <venv>/bin/python tools/qa_export/install.py                # 只对当前项目生效（默认）
-  <venv>/bin/python tools/qa_export/install.py --no-records   # 不装需求 / 问题 / 决策记录
-  <venv>/bin/python tools/qa_export/install.py --scope user   # 对本机所有项目生效（只装问答归档）
+  <venv>/bin/python tools/qa_export/install.py                      # Claude Code，只对当前项目生效（默认）
+  <venv>/bin/python tools/qa_export/install.py --agent codex        # Codex
+  <venv>/bin/python tools/qa_export/install.py --agent claude,codex # 两个都用
+  <venv>/bin/python tools/qa_export/install.py --agent other        # 其他支持 Agent Skills 的工具（只有记录和文档）
+  <venv>/bin/python tools/qa_export/install.py --no-records         # 不装需求 / 问题 / 决策记录
+  <venv>/bin/python tools/qa_export/install.py --scope user         # Claude Code，对本机所有项目生效（只装问答归档）
 
 用哪个 Python 运行，hook 和命令就用哪个 Python（建议用 tools/qa_export/.venv）。
 会做这些事（可重复执行，不会重复写入）：
   1. 安装依赖（requirements.txt）
-  2. 生成 .env（密钥，AI 不读）和 config.env（项目配置）
-  3. 在 Claude Code 设置中加入 SessionEnd hook，并禁止 AI 直接读取 ~/.claude/projects 下的会话记录
-  4. 安装 /save-qa、/save-req 斜杠命令
-  5. 在 CLAUDE.md 中追加问答归档约定和记录约定；生成记录约定文件 RECORD_PROMPT.md
-  6. 把工具目录、本地副本和本机配置加入 .gitignore（已被 git 跟踪的文件不会被忽略）
+  2. 生成 .env（密钥，AI 不读）和 config.env（项目配置；QA_AGENTS 记下用哪些工具）
+  3. 生成记录约定文件 RECORD_PROMPT.md
+  4. claude：在 Claude Code 设置中加入 SessionEnd hook 和禁读规则，安装 /save-qa、/save-req，在 CLAUDE.md 追加约定
+     codex：在 .codex/hooks.json 加入 SessionEnd hook（要在 Codex 里用 /hooks 信任），在 AGENTS.md 追加约定；
+            同时用 Claude Code 时，再给 Claude Code 加上禁读 Codex 会话记录的规则
+     other：在 AGENTS.md 追加约定（没有问答自动归档）
+  5. 把工具目录、本地副本和本机配置加入 .gitignore（已被 git 跟踪的文件不会被忽略）
 """
+from __future__ import annotations
+
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,8 +37,40 @@ import qa_to_notion as qa  # noqa: E402  只用 load_env；notion-client 到真�
 
 SCRIPT = HERE / "qa_to_notion.py"
 PROJECT_ROOT = HERE.parent.parent
+def show_path(p: Path) -> str:
+    """说明文字里的路径：家目录下写成 ~/…。"""
+    p = Path(p).expanduser().resolve()
+    try:
+        return "~/" + p.relative_to(Path.home().resolve()).as_posix()
+    except ValueError:
+        return p.as_posix()
+
+
+def rule_path(p: Path) -> str:
+    """Claude Code 权限规则里的路径：家目录下写 ~/…，其他绝对路径写 //…（单个 / 会被当成相对项目的路径）。"""
+    shown = show_path(p)
+    return "/" + shown if shown.startswith("/") and os.name != "nt" else shown
+
+
 DENY_RULE = "Read(~/.claude/projects/**/*.jsonl)"  # 只挡会话原始记录，不挡同目录下的 memory/
 DENY_ENV = "Read(**/tools/qa_export/.env)"         # 密钥文件：AI 不读
+CODEX_SHOW = show_path(qa.CODEX_HOME) if os.environ.get("CODEX_HOME") else "~/.codex"          # 说明文字里写的目录
+CLAUDE_SHOW = show_path(qa.CLAUDE_HOME) if os.environ.get("CLAUDE_CONFIG_DIR") else "~/.claude"
+
+
+def claude_deny_rules() -> tuple:
+    rules = [DENY_RULE]
+    if os.environ.get("CLAUDE_CONFIG_DIR"):  # 会话记录不在默认位置时，真实位置也要禁读
+        rules.append(f"Read({rule_path(qa.PROJECTS_DIR)}/**/*.jsonl)")
+    return tuple(dict.fromkeys(rules))
+
+
+def codex_deny_rules() -> tuple:
+    """同时用 Codex 时，Claude Code 也禁读 Codex 的会话记录（设了 CODEX_HOME 时两个位置都写）。"""
+    rules = ["Read(~/.codex/sessions/**)", "Read(~/.codex/archived_sessions/**)"]
+    if os.environ.get("CODEX_HOME"):
+        rules += [f"Read({rule_path(qa.CODEX_HOME)}/sessions/**)", f"Read({rule_path(qa.CODEX_HOME)}/archived_sessions/**)"]
+    return tuple(dict.fromkeys(rules))
 DEFAULT_SIGNALS = ("- 对话涉及本项目（`{{PROJECT}}`）的代码、配置、文档、运行、部署或测试\n"
                    "- 项目负责人对本项目的功能、参数、取舍做出的要求或决定")
 DEFAULT_EXCLUDES = "与本项目无关的闲聊和通用知识问答；`tools/qa_export` 这个归档工具本身的安装和调整"
@@ -46,6 +86,10 @@ REC = f"{q(sys.executable)} {q(HERE / 'record_to_notion.py')}"
 SNIPPETS = [("<!-- qa-notion-archive -->", "claude_md_snippet.md"),   # 问答归档约定
             ("<!-- notion-records -->", "claude_md_records.md")]      # 记录约定（引入 RECORD_PROMPT.md）
 SAME_MARKER = {"<!-- notion-records -->": ("<!-- standin-record -->",)}  # 旧版本装过的同一节
+AGENT_CHOICES = ("claude", "codex", "other")
+AGENT_NAMES = {"claude": "Claude Code", "codex": "Codex", "other": "其他 Agent"}
+AGENTS_BEGIN, AGENTS_END = "<!-- notion-project-sync -->", "<!-- /notion-project-sync -->"
+AGENTS_MD_LIMIT = 32 * 1024  # Codex 默认只读 AGENTS.md 的前 32 KiB（project_doc_max_bytes）
 
 
 def cfg(key: str, default: str = "") -> str:
@@ -56,6 +100,7 @@ def fill_text(text: str) -> str:
     rep = {"{{CMD}}": CMD, "{{REC}}": REC, "{{PROJECT}}": q(PROJECT_ROOT),
            "{{RECPROMPT}}": cfg("REQ_PROMPT_FILE", "RECORD_PROMPT.md"),
            "{{DIRTITLE}}": cfg("REQ_DIR_TITLE", "需求与问题记录"), "{{SCOPE}}": cfg("REQ_SCOPE", "本项目"),
+           "{{CLAUDE_HOME}}": CLAUDE_SHOW, "{{CODEX_HOME}}": CODEX_SHOW,
            "{{MODULES}}": " / ".join(m for m in cfg("REQ_MODULES", "其他").replace("，", "、").replace(",", "、").split("、") if m.strip())}
     for k, v in rep.items():
         text = text.replace(k, v)
@@ -118,6 +163,9 @@ def add_missing_keys(conf: Path):
     have = {ln.split("=", 1)[0].strip() for ln in conf.read_text(encoding="utf-8").splitlines() if "=" in ln and not ln.lstrip().startswith("#")}
     add, comment = [], []
     for ln in (HERE / "config.env.example").read_text(encoding="utf-8").splitlines():
+        if not ln.strip():
+            comment = []  # 空行隔开的是文件开头的总说明，不算某一项的注释
+            continue
         if ln.lstrip().startswith("#"):
             comment.append(ln)
             continue
@@ -129,6 +177,56 @@ def add_missing_keys(conf: Path):
         with conf.open("a", encoding="utf-8") as f:
             f.write("\n# ===== 升级时补充的新配置项 =====\n" + "\n".join(add) + "\n")
         print(f"✓ config.env 补充了新配置项：{', '.join(x[:-1] for x in add if not x.startswith('#'))}")
+
+
+def parse_agents(raw: str, strict: bool = True) -> list[str]:
+    names = [x for x in re.split(r"[,，、\s]+", (raw or "").strip().lower()) if x]
+    bad = [x for x in names if x not in AGENT_CHOICES]
+    if bad and strict:
+        sys.exit(f"--agent 只能是 {' / '.join(AGENT_CHOICES)}（可用逗号连写），不认识：{', '.join(bad)}")
+    return [a for a in AGENT_CHOICES if a in names]
+
+
+def set_config(key: str, value: str):
+    """改 config.env 里的一项（没有就追加），并同步到当前进程的环境变量。"""
+    conf = HERE / "config.env"
+    lines = conf.read_text(encoding="utf-8").splitlines() if conf.exists() else []
+    for i, ln in enumerate(lines):
+        k, sep, _ = ln.partition("=")
+        if sep and not ln.lstrip().startswith("#") and k.strip() == key:
+            lines[i] = f"{key}={value}"
+            break
+    else:
+        lines.append(f"{key}={value}")
+    conf.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    os.environ[key] = value
+
+
+def wanted_agents(raw: str) -> tuple[list[str], list[str]]:
+    """返回（原来的，这次要用的）。--agent 给了就用它（整体替换，不是追加）；没给就沿用 config.env（旧版本没有这一项 = claude）。"""
+    old_raw = cfg("QA_AGENTS")
+    old = parse_agents(old_raw, strict=False)  # 旧值里有认不出的名字时忽略，不挡住这次的 --agent
+    if old_raw and not old:
+        print(f"! config.env 的 QA_AGENTS={old_raw} 里没有认得的工具（问答不会归档），这次按 {raw or 'claude'} 改正")
+    agents = parse_agents(raw) if raw else (old or ["claude"])
+    if not agents:
+        sys.exit("--agent 不能为空")
+    return old, agents
+
+
+def ensure_agents(raw: str, old: list[str], agents: list[str]) -> None:
+    if raw or not old:
+        set_config("QA_AGENTS", ",".join(agents))
+    names = "、".join(AGENT_NAMES[x] for x in agents)
+    if old and agents != old:
+        print(f"✓ 使用的工具：{'、'.join(AGENT_NAMES[x] for x in old)} → {names}")
+    else:
+        print(f"✓ 使用的工具：{names}")
+    for tool, path in (("claude", PROJECT_ROOT / ".claude" / "settings.local.json"), ("codex", PROJECT_ROOT / ".codex" / "hooks.json")):
+        if tool not in agents and path.exists() and "qa_to_notion.py" in path.read_text(encoding="utf-8", errors="replace"):
+            keep = ",".join(a for a in AGENT_CHOICES if a in agents or a == tool)
+            print(f"! {AGENT_NAMES[tool]} 的 hook 还在，但这次的工具里没有 {tool}：它的会话从此不再归档（hook 会跳过）。"
+                  f"要继续归档，请用 --agent {keep}")
 
 
 def ensure_record_prompt(signals: str, excludes: str):
@@ -145,23 +243,141 @@ def ensure_record_prompt(signals: str, excludes: str):
     print(f"✓ 已生成记录约定 {path}（「什么时候记录」一节可按项目补充判断依据）")
 
 
-def ensure_settings(path: Path):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = {}
-    if path.exists():
+def read_hooks_json(path: Path, need_permissions: bool = False) -> dict | None:
+    """读 hook 配置文件；不是合法 JSON 或结构不对时提示并返回 None（不改动它，也不中断安装）。"""
+    if not path.exists():
+        return {}
+    try:
         data = json.loads(path.read_text(encoding="utf-8") or "{}")
+    except ValueError:
+        data = None
+    ok = isinstance(data, dict) and isinstance(data.get("hooks", {}), dict) \
+        and isinstance(data.get("hooks", {}).get("SessionEnd", []), list) \
+        and all(isinstance(g, dict) and isinstance(g.get("hooks", []), list) for g in data.get("hooks", {}).get("SessionEnd", []))
+    if ok and need_permissions:
+        ok = isinstance(data.get("permissions", {}), dict) and isinstance(data.get("permissions", {}).get("deny", []), list)
+    if not ok:
+        print(f"! 无法解析 {path}（不是合法的 JSON，或结构不对），没有改动它；请修正后重新运行")
+        return None
+    return data
+
+
+def has_our_hook(groups: list) -> bool:
+    return any("qa_to_notion.py" in str(h.get("command", "")) for g in groups for h in g.get("hooks", []) if isinstance(h, dict))
+
+
+def ensure_settings(path: Path, agents=("claude",), hook_args: str = "--hook"):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = read_hooks_json(path, need_permissions=True)
+    if data is None:
+        return
+    if path.exists():
         shutil.copy(path, path.with_suffix(".json.bak"))  # 只保留上一次的备份
     hooks = data.setdefault("hooks", {}).setdefault("SessionEnd", [])
-    exists = any("qa_to_notion.py" in h.get("command", "")
-                 for group in hooks for h in group.get("hooks", []))
-    if not exists:
-        hooks.append({"hooks": [{"type": "command", "command": f"{CMD} --hook", "timeout": 30}]})
+    if not has_our_hook(hooks):
+        hooks.append({"hooks": [{"type": "command", "command": f"{CMD} {hook_args}", "timeout": 30}]})
     deny = data.setdefault("permissions", {}).setdefault("deny", [])
-    for rule in (DENY_RULE, DENY_ENV):
+    for rule in claude_deny_rules() + (DENY_ENV,) + (codex_deny_rules() if "codex" in agents else ()):
         if rule not in deny:
             deny.append(rule)
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"✓ hook 与权限已写入 {path}")
+
+
+def ensure_codex_hooks(path: Path):
+    """Codex 的项目级 hook：.codex/hooks.json 的 SessionEnd。Codex 要求先在 /hooks 里审核、信任后才运行。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = read_hooks_json(path)
+    if data is None:
+        return
+    if path.exists():
+        shutil.copy(path, path.with_suffix(".json.bak"))
+    ends = data.setdefault("hooks", {}).setdefault("SessionEnd", [])
+    if not has_our_hook(ends):
+        # Codex 的 SessionEnd 最多等 3 秒；--hook 只是在后台启动上传，马上返回
+        ends.append({"hooks": [{"type": "command", "command": f"{CMD} --hook", "timeout": 3}]})
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"✓ Codex SessionEnd hook 已写入 {path}（还要在 Codex 里运行 /hooks 信任它）")
+
+
+def agents_md_block(agents: list[str], records: bool) -> str:
+    """AGENTS.md 里的约定（Codex 和多数支持 Agent Skills 的工具读取 AGENTS.md）。不能 @ 引入文件，所以写清楚去读哪个文件。"""
+    lines = [AGENTS_BEGIN, "## Notion 归档约定（notion-project-sync）", ""]
+    if "codex" in agents:
+        lines += [
+            "- **问答归档（只在 Codex 里）**：每个会话结束时，`.codex/hooks.json` 里的 SessionEnd hook 会把「用户的问题 + 你每轮的最终回答」"
+            "写入 Notion「问答汇总」页面（每个会话一个子页面「N. 主题」，纯页面、不用数据库），并在项目下 `docs/qa-logs/` 留本地副本。"
+            "项目要是 Codex 信任的项目，hook 也要先在 `/hooks` 里审核并信任，才会运行。",
+            f"- 在 Codex 里，用户说「存一下问答」「同步到 Notion」时，运行 `{CMD} --project {q(PROJECT_ROOT)} --current codex --title \"<本次对话主题，8～20 字>\"`，"
+            "然后只转述脚本输出的结果。"]
+    if "claude" in agents:
+        lines += ["- 在 Claude Code 里：问答归档和 `/save-qa` 按 CLAUDE.md 里的约定" + ("，不用上面 Codex 的命令。" if "codex" in agents else "。")]
+    if "other" in agents:
+        what = "需求 / 问题 / 决策记录和完整记录文档照常可用" if records else "完整记录文档照常可用"
+        others = "、".join(AGENT_NAMES[x] for x in agents if x in ("claude", "codex"))
+        head = (f"其他工具（不是 {others}）没有问答自动归档" if others else "这个工具没有问答自动归档") \
+            + ("，不要运行 `--current codex`" if "codex" in agents else "")
+        lines += [f"- {head}；{what}。"]
+    if records:
+        lines += [f"- **需求 / 问题 / 决策记录**：{cfg('REQ_SCOPE', '本项目')}的需求、问题和负责人决策，记录到 Notion「{cfg('REQ_DIR_TITLE', '需求与问题记录')}」。"
+                  f"第一次判断要不要记录之前，先读 `tools/qa_export/{cfg('REQ_PROMPT_FILE', 'RECORD_PROMPT.md')}`，按里面的约定用 `{REC}` 写入；"
+                  "用户说「记一下」「整理需求记录」时也按这个约定。"]
+    lines += ["- 完整记录文档、检查连接等其他用法见 notion-project-sync Skill。",
+              f"- 不要读取或显示 `tools/qa_export/.env`；会话原始记录（`{CLAUDE_SHOW}/projects/`、`{CODEX_SHOW}/sessions/`、`{CODEX_SHOW}/archived_sessions/` 下的 `.jsonl`）只交给脚本处理，不要打开。",
+              f"- 这些脚本要访问 `api.notion.com`，还会写 `{CLAUDE_SHOW}/` 下的归档状态文件：沙箱不允许联网或写这个目录时，向用户申请在沙箱外运行。",
+              AGENTS_END]
+    return "\n".join(lines)
+
+
+def remove_agents_md_block(path: Path):
+    """这个项目不再用 Codex / 其他工具：去掉 AGENTS.md 里那一节，免得它们继续照着做。"""
+    if not path.exists():
+        return
+    text = path.read_bytes().decode("utf-8")
+    if text.count(AGENTS_BEGIN) == 1 and text.count(AGENTS_END) == 1 and text.index(AGENTS_BEGIN) < text.index(AGENTS_END):
+        head, rest = text.split(AGENTS_BEGIN, 1)
+        new = head.rstrip() + rest.split(AGENTS_END, 1)[1]
+        path.write_bytes((new.strip() + ("\r\n" if "\r\n" in text else "\n") if new.strip() else "").encode("utf-8"))
+        print(f"✓ 已从 {path} 去掉 {AGENTS_BEGIN} 这一节（这次的工具里没有 codex / other）")
+
+
+def ensure_agents_md(path: Path, agents: list[str], records: bool):
+    """在 AGENTS.md 里写入（或更新）带标记的一节；这一节以外的内容不动（也保留原来的换行符）。"""
+    text = path.read_bytes().decode("utf-8") if path.exists() else ""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    block = agents_md_block(agents, records).replace("\n", nl)
+    nb, ne = text.count(AGENTS_BEGIN), text.count(AGENTS_END)
+    if nb == 1 and ne == 1 and text.index(AGENTS_BEGIN) < text.index(AGENTS_END):
+        head, rest = text.split(AGENTS_BEGIN, 1)
+        new = head + block + rest.split(AGENTS_END, 1)[1]
+        print(f"✓ 已更新 {path} 里的 {AGENTS_BEGIN}" if new != text else f"✓ {path} 已包含 {AGENTS_BEGIN}")
+    elif nb or ne:  # 标记不成对（被手动删改过）：不动文件，免得删掉手写的内容
+        print(f"! {path} 里的 {AGENTS_BEGIN} / {AGENTS_END} 标记不成对，没有改动它。请手动整理后重新运行")
+        return
+    else:
+        new = text.rstrip() + (nl * 2 if text else "") + block + nl
+        print(f"✓ 已在 {path} 追加 {AGENTS_BEGIN}")
+    path.write_bytes(new.encode("utf-8"))
+    pos = len(new.split(AGENTS_BEGIN, 1)[0].encode("utf-8")) + len(block.encode("utf-8"))
+    if pos > AGENTS_MD_LIMIT:
+        print(f"! {path} 超过 32 KiB，这一节在 32 KiB 之后：Codex 默认只读前 32 KiB，请把这一节移到前面，"
+              "或调大 Codex 的 project_doc_max_bytes")
+
+
+def warn_old_conventions(agents: list[str], records: bool):
+    """旧版本写的 CLAUDE.md 一节、RECORD_PROMPT.md 不会被覆盖：用了 Codex 时提醒补上它的会话记录目录。"""
+    if "codex" not in agents:
+        return
+    mentions = lambda t: ".codex/" in t or f"{CODEX_SHOW}/sessions/" in t  # 默认目录或真实目录都算提到了
+    md = PROJECT_ROOT / "CLAUDE.md"
+    if "claude" in agents and md.exists():
+        t = md.read_text(encoding="utf-8", errors="replace")
+        if "<!-- qa-notion-archive -->" in t and not mentions(t):
+            print("! CLAUDE.md 里的问答归档约定是旧版本写的，没有提到 Codex 的会话记录：请在「会话原始记录文件」那一句补上"
+                  f"「{CODEX_SHOW}/sessions/、{CODEX_SHOW}/archived_sessions/」（Claude Code 的禁读规则已经加上）")
+    rp = HERE / cfg("REQ_PROMPT_FILE", "RECORD_PROMPT.md")
+    if records and rp.exists() and not mentions(rp.read_text(encoding="utf-8", errors="replace")):
+        print(f"! {rp.name} 是旧版本生成的，「禁止」一条没有提到 Codex 的会话记录：请补上 {CODEX_SHOW}/sessions/、{CODEX_SHOW}/archived_sessions/")
 
 
 def ensure_command(cmd_dir: Path, names=("save-qa.md", "save-req.md")):
@@ -193,7 +409,7 @@ def tracked(rel: str) -> bool:
         return False
 
 
-def ensure_gitignore():
+def ensure_gitignore(agents=("claude",)):
     gi = PROJECT_ROOT / ".gitignore"
     lines = gi.read_text(encoding="utf-8").splitlines() if gi.exists() else []
     have = set(lines)
@@ -201,14 +417,23 @@ def ensure_gitignore():
     if "/tools/" not in have:
         want.append("/tools/qa_export/")  # 工具目录里有 .env（密钥）
     want += ["docs/qa-logs/", "docs/req-logs/"]  # 本地副本含对话原文
-    if "/.claude/" not in have:
+    if "claude" in agents and "/.claude/" not in have:
         want += [".claude/settings.local.json", ".claude/settings.local.json.bak",
                  ".claude/commands/save-qa.md", ".claude/commands/save-req.md"]
     want.append("/.notion_sync.json")  # code_sync.py 的同步状态
-    if not tracked("CLAUDE.md"):
-        want.append("/CLAUDE.md")  # 约定里有本机绝对路径；已被 git 跟踪的 CLAUDE.md 不忽略
-    else:
-        print("! CLAUDE.md 已被 git 跟踪：追加的两节含本机路径，提交前请自行决定是否保留")
+    # 下面几个文件里有本机绝对路径：没被 git 跟踪时忽略；已被跟踪的不忽略，只提醒
+    local = []
+    if "claude" in agents:
+        local.append(("CLAUDE.md", "/CLAUDE.md"))
+    if "codex" in agents and "/.codex/" not in have:
+        local += [(".codex/hooks.json", "/.codex/hooks.json"), (".codex/hooks.json.bak", "/.codex/hooks.json.bak")]
+    if "codex" in agents or "other" in agents:
+        local.append(("AGENTS.md", "/AGENTS.md"))
+    for rel, pattern in local:
+        if not tracked(rel):
+            want.append(pattern)
+        elif not rel.endswith(".bak"):
+            print(f"! {rel} 已被 git 跟踪：追加的内容含本机路径，提交前请自行决定是否保留")
     need = [x for x in want if x not in have]
     if need:
         gi.write_text("\n".join(lines + need) + "\n", encoding="utf-8")
@@ -218,7 +443,8 @@ def ensure_gitignore():
 
 
 def main():
-    ap = argparse.ArgumentParser(description="安装 Claude Code 问答 → Notion 归档")
+    ap = argparse.ArgumentParser(description="安装 AI 编程工具的问答 / 记录 → Notion")
+    ap.add_argument("--agent", default="", help="用哪些工具：claude / codex / other，可用逗号连写；不给时沿用 config.env 的 QA_AGENTS（默认 claude）")
     ap.add_argument("--scope", choices=["project", "user"], default="project")
     ap.add_argument("--no-records", action="store_true", help="不装需求 / 问题 / 决策记录（/save-req 和记录约定）")
     ap.add_argument("--dir-title", default="", help="记录目录页标题（只在首次生成 config.env 时使用）")
@@ -233,9 +459,17 @@ def main():
     ensure_env()
     ensure_config(a.dir_title, a.scope_text, a.modules)
     qa.load_env()
+    if a.scope == "user":
+        if a.agent and parse_agents(a.agent) != ["claude"]:
+            sys.exit("--scope user 只支持 Claude Code；Codex 和其他工具请按项目安装（去掉 --scope user）")
+        agents = ["claude"]  # 全局 hook 写死只归档 Claude Code，不受这个项目 config.env 的 QA_AGENTS 影响
+    else:
+        old, agents = wanted_agents(a.agent)
+        ensure_agents(a.agent, old, agents)
+        ensure_gitignore(agents)  # 先写：后面哪一步出错，.env 也已经被忽略
     records = a.scope == "project" and not a.no_records
     if a.scope == "user":
-        ensure_settings(home_claude / "settings.json")
+        ensure_settings(home_claude / "settings.json", hook_args="--hook --agents claude")
         # 记录约定按项目定制：全局安装时不装 /save-req 和对应约定
         ensure_command(home_claude / "commands", names=("save-qa.md",))
         ensure_claude_md(home_claude / "CLAUDE.md", snippets=SNIPPETS[:1])
@@ -243,20 +477,35 @@ def main():
     else:
         if records:
             ensure_record_prompt(a.signals, a.excludes)
-        ensure_settings(PROJECT_ROOT / ".claude" / "settings.local.json")
-        ensure_command(PROJECT_ROOT / ".claude" / "commands", names=("save-qa.md", "save-req.md") if records else ("save-qa.md",))
-        ensure_claude_md(PROJECT_ROOT / "CLAUDE.md", snippets=SNIPPETS if records else SNIPPETS[:1])
-        ensure_gitignore()
+        if "claude" in agents:
+            ensure_settings(PROJECT_ROOT / ".claude" / "settings.local.json", agents)
+            ensure_command(PROJECT_ROOT / ".claude" / "commands", names=("save-qa.md", "save-req.md") if records else ("save-qa.md",))
+            ensure_claude_md(PROJECT_ROOT / "CLAUDE.md", snippets=SNIPPETS if records else SNIPPETS[:1])
+        if "codex" in agents:
+            ensure_codex_hooks(PROJECT_ROOT / ".codex" / "hooks.json")
+        if "codex" in agents or "other" in agents:
+            ensure_agents_md(PROJECT_ROOT / "AGENTS.md", agents, records)
+        else:
+            remove_agents_md_block(PROJECT_ROOT / "AGENTS.md")
+        warn_old_conventions(agents, records)
 
     print("\n下一步：")
     missing = [k for k in ("NOTION_TOKEN", "NOTION_PARENT_PAGE_ID") if not os.environ.get(k)]
     if missing:
-        print(f"  1) 在 {HERE / '.env'} 填写 {'、'.join(missing)}（「问答汇总」页面链接）；AI 不读这个文件")
+        label = {"NOTION_TOKEN": "NOTION_TOKEN（内部集成的密钥，ntn_ 开头）", "NOTION_PARENT_PAGE_ID": "NOTION_PARENT_PAGE_ID（「问答汇总」页面链接）"}
+        print(f"  1) 在 {HERE / '.env'} 填写 {'、'.join(label[k] for k in missing)}；AI 不读这个文件；填好后再运行一次安装命令完成检查")
     print(f"  2) {CMD} --check")
     if records:
         print(f"  3) {REC} --check")
-    print(f"  4) {CMD} --dry-run    # 先看本项目有多少历史会话；确认后去掉 --dry-run 补传")
-    print("  5) 重新加载 Claude Code（VS Code：Developer: Reload Window），之后每次会话结束自动归档")
+    if "claude" in agents or "codex" in agents:
+        print(f"  4) {CMD} --dry-run    # 先看本项目有多少历史会话；确认后去掉 --dry-run 补传")
+    if "claude" in agents:
+        print("  5) Claude Code：重新加载窗口（VS Code：Developer: Reload Window），之后每次会话结束自动归档")
+    if "codex" in agents:
+        print("  5) Codex：① 信任这个项目（第一次打开时答应信任提示，或 codex exec --trust）；"
+              "② 运行 /hooks，审核并信任 SessionEnd hook（qa_to_notion.py --hook）。之后每次会话结束自动归档")
+    if agents == ["other"]:
+        print("  5) 其他工具：没有问答自动归档；记录和文档按 AGENTS.md 里的约定使用（工具不读 AGENTS.md 时，把那一节复制到它读的说明文件）")
 
 
 if __name__ == "__main__":

@@ -11,4 +11,4 @@ argument-hint: "[要记录的内容提示，可留空]"
 
 用户补充说明：$ARGUMENTS
 
-最后列出每条的编号、标题和链接；有失败或暂存的如实说明。不要读取 `tools/qa_export/.env`，也不要打开 `~/.claude/projects/` 下的会话记录。
+最后列出每条的编号、标题和链接；有失败或暂存的如实说明。不要读取 `tools/qa_export/.env`，也不要打开 `{{CLAUDE_HOME}}/projects/` 下的会话记录。

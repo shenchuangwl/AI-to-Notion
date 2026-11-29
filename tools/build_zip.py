@@ -8,7 +8,8 @@ build_zip.py：检查 Skill 目录是否符合规范，并打包成可上传到 
 检查项（任何一项不通过都会以非 0 退出）：
   - SKILL.md 有 YAML frontmatter，只含 claude.ai 允许的字段（name、description、license、compatibility、metadata、allowed-tools）
   - name 只含小写字母、数字、连字符，≤ 64 字符，并且和目录名一致
-  - description 非空，≤ 200 字符（claude.ai 帮助中心的限制；Claude Code 文档的上限是 1024）
+  - description 非空，≤ 200 字符（claude.ai 帮助中心的限制；Agent Skills 规范和 Claude Code 的上限是 1024）
+  - compatibility（有的话）1～500 字符；SKILL.md 不超过 500 行（Agent Skills 规范 agentskills.io/specification）
   - 目录里没有以 . 开头的文件或目录（claude.ai 上传时会丢掉它们）
   - setup_project.py 的 KIT_FILES 全都存在
   - 没有密钥、本机绝对路径、本机配置文件之类不该发布的内容（__pycache__ 打包时自动跳过）
@@ -92,6 +93,11 @@ def check() -> list[str]:
             errs.append("description 为空")
         elif len(desc) > 200:
             errs.append(f"description {len(desc)} 字符，超过 claude.ai 的 200 字符限制")
+        if "compatibility" in fm and not 1 <= len(fm["compatibility"]) <= 500:
+            errs.append(f"compatibility {len(fm['compatibility'])} 字符，Agent Skills 规范要求 1～500")
+        lines = (SKILL_DIR / "SKILL.md").read_text(encoding="utf-8").count("\n")
+        if lines > 500:
+            errs.append(f"SKILL.md 有 {lines} 行，Agent Skills 规范建议不超过 500 行")
     for p in SKILL_DIR.rglob("*"):
         rel = p.relative_to(SKILL_DIR)
         if is_cache(rel):
