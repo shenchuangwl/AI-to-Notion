@@ -87,8 +87,8 @@ def check_home_arg(value: str) -> None:
         sys.exit(f"--home 参数没被正确识别（{value}）：请把 --home <配置目录> 单独写在命令里")
     central = Path(os.environ.get("NOTION_SYNC_CENTRAL") or CODE_DIR.parent.parent.parent)
     if not value and not SHARED and (CODE_DIR.parent / "SKILL.md").exists() and (central / "projects").is_dir():
-        print("提示：这是在 Skill 自己的 kit/ 里运行、又没带 --home。集中安装的项目请用 "
-              "`setup_project.py <项目> --status` 给出的命令（带 --home <配置目录>）", file=sys.stderr)
+        sys.exit("这是在 Skill 自己的 kit/ 里运行、又没带 --home：集中安装的项目请用 "
+                 "`setup_project.py <项目> --status` 给出的命令（带 --home <配置目录>）")
 ENV_FILE = HERE / ".env"            # 密钥（AI 不读取）
 CONFIG_FILE = HERE / "config.env"   # 不含密钥的项目配置（记录目录页标题、模块等，可以直接查看和修改）
 CLAUDE_HOME = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")

@@ -265,7 +265,7 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent claude \
 
 可选：在配置目录放一个 `tags.json`（UTF-8 编码），自定义本地副本里的自动标签，格式见 [examples/tags.json](examples/tags.json)。
 
-记录约定 `<配置目录>/RECORD_PROMPT.md` 在安装时由模板生成。建议在「什么时候记录」一节写清本项目的判断依据，例如哪些目录、端口、专有名词算在范围内。
+记录约定 `<配置目录>/RECORD_PROMPT.md` 在安装时由模板生成（按项目安装时 CLAUDE.md 用 `@` 引入；集中安装时原文写进 CLAUDE.md，改完要再运行一次安装命令）。建议在「什么时候记录」一节写清本项目的判断依据，例如哪些目录、端口、专有名词算在范围内。
 
 ## 使用方法
 
@@ -287,7 +287,7 @@ Skill 通过 `SKILL.md` 里的 `description` 自动触发，比如这样说：
 | `/save-qa [标题]` | 可选：页面标题，不填由 AI 拟定 | 立即同步本项目的问答，并给本次会话的页面起标题（保留编号） |
 | `/save-req [提示]` | 可选：要记录什么 | 把本次对话里的需求 / 问题 / 决策整理成记录 |
 
-Codex 没有这两个命令：说「存一下问答」，AI 会按 `AGENTS.md` 运行 `qa_to_notion.py --current codex --title "<标题>"`；说「记一下」时按记录约定写入。
+Codex 没有这两个命令：说「存一下问答」，AI 会按 `AGENTS.md` 运行 `$QA --current codex --title "<标题>"`；说「记一下」时按记录约定写入。
 
 ### 脚本参数
 
@@ -393,7 +393,7 @@ $DOC --file <你的文档>.md --parent "<页面链接>" --dry-run   # 示例文�
 | `/skills` 里有两个 notion-project-sync | 本机和账户各有一份 | 本机版本占用短名；保留一份即可，或保证两份内容一致 |
 | 重建命令跳过了一些页面 | 会话文件已被清理（Claude Code 默认约 30 天）、页面含手动内容，或属于别的项目 | 这是保护，不是错误；这些页面不会被改动 |
 | 创建虚拟环境失败 | 系统没有 `venv` 模块 | Ubuntu：`sudo apt install python3-venv`，然后重新运行安装命令（失败时留下的半成品会被自动清理或重建） |
-| 想先看重建会动哪些页面 | — | `qa_to_notion.py --rebuild-all --dry-run` 只列出会重建和会跳过的页面，不做改动 |
+| 想先看重建会动哪些页面 | — | `$QA --rebuild-all --dry-run` 只列出会重建和会跳过的页面，不做改动 |
 
 ## 限制与未验证事项
 

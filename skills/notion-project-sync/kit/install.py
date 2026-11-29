@@ -4,8 +4,9 @@ install.py：安装「AI 编程工具的问答 / 记录 → Notion」。由 setu
 
 两种安装方式：
   按项目安装：代码和配置都在 <项目>/tools/qa_export/（直接运行这里的 install.py）
-  集中安装：  代码只有一份（Skill 的 kit/），每个项目的配置在 <中央目录>/projects/<项目>/，
-              运行时用 --home <配置目录>，并设置环境变量 QA_PROJECT_ROOT=<项目目录>
+  集中安装：  代码只有一份（Skill 的 kit/），每个项目的配置在 <中央目录>/projects/<项目>/，运行时用 --home <配置目录>；
+              项目目录记在配置目录 config.env 的 QA_PROJECT_ROOT（安装时写入；第一次安装由 setup_project.py
+              用同名环境变量传进来，之后运行时不用设置）
 
   <venv>/bin/python tools/qa_export/install.py                      # Claude Code，只对当前项目生效（默认）
   <venv>/bin/python tools/qa_export/install.py --agent codex        # Codex
@@ -290,8 +291,13 @@ def hook_needs_update(cmd: str) -> bool:
     script = m.group(1).strip('"') if m else ""
     home = re.search(r'--home\s+("([^"]+)"|(\S+))', cmd)
     home = (home.group(2) or home.group(3)) if home else ""
-    if not script or not Path(script).exists():
+    expanded = os.path.expanduser(os.path.expandvars(script.replace("$CLAUDE_PROJECT_DIR", str(PROJECT_ROOT))
+                                                     .replace("${CLAUDE_PROJECT_DIR}", str(PROJECT_ROOT))))
+    path = Path(expanded) if os.path.isabs(expanded) else PROJECT_ROOT / expanded
+    if not script:
         return True
+    if not path.exists():
+        return SHARED or "$" not in script  # 按项目安装时，带变量又解析不了的命令保留（可能是用户手改的）
     if SHARED:
         return "tools/qa_export" in script or not home or Path(home).expanduser().resolve() != HERE
     return bool(home)
@@ -435,6 +441,8 @@ def ensure_command(cmd_dir: Path, names=("save-qa.md", "save-req.md")):
 
 
 def prompt_block(name: str) -> str:
+    if not (HERE / name).exists():  # 例如项目是复制来的：用这个配置目录自己的记录约定
+        name = cfg("REQ_PROMPT_FILE", "RECORD_PROMPT.md")
     src = HERE / name
     body = src.read_text(encoding="utf-8").strip() if src.exists() else f"（找不到 {show_path(src)}）"
     return (f"{PROMPT_BEGIN} file={name}：由 notion-project-sync 从 {show_path(src)} 生成。"

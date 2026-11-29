@@ -130,15 +130,35 @@ def hook_commands(proj: Path) -> list[str]:
     return out
 
 
+CMD_RE = re.compile(r'("[^"]*(?:qa|record|doc)_to_notion\.py"|[^\s"`(]*(?:qa|record|doc)_to_notion\.py)\s+--home\s+("([^"]+)"|([^\s"`]+))')
+
+
 def hook_profile(proj: Path) -> tuple[Path | None, Path | None]:
-    """从项目的 hook 命令里认出集中安装：返回（配置目录，管理它的 setup_project.py）。"""
-    for cmd in hook_commands(proj):
-        home = re.search(r'--home\s+("([^"]+)"|(\S+))', cmd)
-        script = re.search(r'("[^"]*qa_to_notion\.py"|\S*qa_to_notion\.py)', cmd)
-        if home and script:
-            kit = Path(script.group(1).strip('"')).parent
-            return Path(home.group(2) or home.group(3)), kit.parent / "scripts" / "setup_project.py"
+    """从项目里已有的命令认出集中安装：先看 hook，再看 CLAUDE.md / AGENTS.md（--agent other 时没有 hook）。
+    返回（配置目录，管理它的 setup_project.py）。"""
+    texts = hook_commands(proj)
+    for f in (proj / "CLAUDE.md", proj / "AGENTS.md"):
+        try:
+            texts.append(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            pass
+    for t in texts:
+        m = CMD_RE.search(t)
+        if m:
+            kit = Path(m.group(1).strip('"')).expanduser().parent
+            return Path(m.group(3) or m.group(4)).expanduser(), kit.parent / "scripts" / "setup_project.py"
     return None, None
+
+
+def hooked_commands(proj: Path) -> tuple[str, str, str]:
+    """项目 hook 里的（Python，kit 目录，--home）；没有就是空字符串。"""
+    for cmd in hook_commands(proj):
+        m = re.search(r'("[^"]+"|\S+)\s+("[^"]*qa_to_notion\.py"|\S*qa_to_notion\.py)', cmd)  # 前面可能还有 nice 之类的前缀
+        home = re.search(r'--home\s+("([^"]+)"|(\S+))', cmd)
+        if m:
+            return (m.group(1).strip('"'), str(Path(m.group(2).strip('"')).parent),
+                    (home.group(2) or home.group(3)) if home else "")
+    return "", "", ""
 
 
 def find_profile(proj: Path) -> Path | None:
@@ -148,9 +168,11 @@ def find_profile(proj: Path) -> Path | None:
             root = env_value(conf, "QA_PROJECT_ROOT")
             if root and Path(root).expanduser().resolve() == proj:
                 return conf.parent
-    home, _ = hook_profile(proj)
+    home, _ = hook_profile(proj)  # 项目移动过：hook 里的 --home 还指着原来的配置
     if home and (home / "config.env").is_file() and home.resolve().parent == PROJECTS.resolve():
-        return home.resolve()
+        root = env_value(home / "config.env", "QA_PROJECT_ROOT")
+        if not root or not Path(root).expanduser().is_dir():  # 原来的项目目录还在 = 这是复制来的项目，不接管别人的配置
+            return home.resolve()
     return None
 
 
@@ -163,7 +185,9 @@ def new_profile(proj: Path) -> Path:
 
 def choose_layout(proj: Path, want: str) -> str:
     home, other_setup = hook_profile(proj)
-    if home and not (CENTRAL_OK and home.resolve().parent == PROJECTS.resolve()):
+    if (home and other_setup and other_setup.is_file() and (home / "config.env").is_file()
+            and other_setup.resolve() != Path(__file__).resolve()
+            and not (CENTRAL_OK and home.resolve().parent == PROJECTS.resolve())):
         # 项目是用另一份（集中目录里的）Skill 装的；这一份是副本（例如 claude.ai 同步下来的）
         sys.exit(f"这个项目已经集中安装（配置目录 {home}）。请用那一份的安装脚本：python3 {other_setup} {proj}")
     if want == "shared" and not CENTRAL_OK:
@@ -209,21 +233,26 @@ def integration_files(proj: Path) -> list[Path]:
     return [f for f in files if f.is_file()]
 
 
-def rewrite_text(text: str, old: Path, data: Path, py: Path) -> str:
+def rewrite_text(text: str, old: Path, data: Path, py: Path, is_json: bool = False) -> str:
     """把指向旧工具目录的命令和路径改成集中安装的：代码 → Skill 的 kit/，Python → 共用的，其余 → 配置目录。"""
-    rel = r'(?<![\w./~-])tools/qa_export/'
-    for s in SCRIPTS:  # 「<Python> <旧目录>/<脚本>」→「<共用 Python> <kit>/<脚本> --home <配置目录>」
+    rel = r'(?<![\w./~-])(?:\./)?tools/qa_export/'
+    interp = r'(?:(?:(?<![\w./~-])(?:\./)?tools/qa_export/\.venv/bin/python3?|' + re.escape(str(old / ".venv")) + r'/bin/python3?|'\
+             + PY_TOKEN + r')(?:\s+-[A-Za-z]+)*\s+)?'                         # 可选的解释器（可带 -I 之类的参数）
+    for s in SCRIPTS:  # 「[<Python>] <旧目录>/<脚本>」→「<共用 Python> <kit>/<脚本> --home <配置目录>」
         new = f"{q(py)} {q(KIT / s)} --home {q(data)}"
-        text = re.sub(PY_TOKEN + r'\s+"?' + re.escape(str(old / s)) + r'"?' + BOUND, lambda m: new, text)
-        text = re.sub(r'(?<![\w./~-])(?:tools/qa_export/)?\.venv/bin/python3?\s+' + rel[len(r'(?<![\w./~-])'):] + re.escape(s) + BOUND,
-                      lambda m: new, text)
-    for f in KIT_FILES:  # 其他地方提到的代码文件：指向 kit/
+        script = r'(?:"?' + re.escape(str(old / s)) + r'"?|' + rel + re.escape(s) + r')'
+        text = re.sub(interp + script + BOUND, lambda m: new, text)
+    for f in KIT_FILES:  # 其他地方提到的代码文件（说明、模板）：指向 kit/
+        if f in SCRIPTS:
+            continue
         text = re.sub(re.escape(str(old / f)) + BOUND, lambda m: str(KIT / f), text)
         text = re.sub(rel + re.escape(f) + BOUND, lambda m: str(KIT / f), text)
     text = re.sub(re.escape(str(old / ".venv")) + r'/bin/python3?' + BOUND, lambda m: q(py), text)
     text = re.sub(re.escape(str(old)) + r'(?=[/\\"`\s)\]]|$)', lambda m: str(data), text)  # 其余绝对路径 → 配置目录
-    text = re.sub(r'(?m)^@tools/qa_export/', lambda m: f"@{data.as_posix()}/", text)
-    text = re.sub(r'(?<![\w./~-])`tools/qa_export`', lambda m: f"notion-project-sync（`{show(data)}`）", text)
+    if is_json:  # 权限规则里的相对路径不改（改成单斜杠的绝对路径会被 Claude Code 当成相对项目）
+        return text
+    text = re.sub(r'(?m)^@(?:\./)?tools/qa_export/', lambda m: f"@{data.as_posix()}/", text)
+    text = re.sub(r'(?<![\w./~-])`(?:\./)?tools/qa_export`', lambda m: f"notion-project-sync（`{show(data)}`）", text)
     return re.sub(rel, lambda m: f"{show(data)}/", text)
 
 
@@ -238,10 +267,12 @@ def rewrite_json(obj, fn):
 
 
 def rewrite_file(text: str, is_json: bool, fn) -> str:
-    """JSON 文件先解析再逐个字符串改写（路径里有空格、引号也不会把 JSON 弄坏）。"""
+    """JSON 文件先解析再逐个字符串改写（路径里有空格、引号也不会把 JSON 弄坏）；没有字符串变化就原样返回。"""
     if not is_json:
         return fn(text)
-    return json.dumps(rewrite_json(json.loads(text), fn), ensure_ascii=False, indent=2) + "\n"
+    obj = json.loads(text)
+    new = rewrite_json(obj, fn)
+    return text if new == obj else json.dumps(new, ensure_ascii=False, indent=2) + "\n"
 
 
 def project_refs(proj: Path, needles: list[str], skip: list[Path]) -> list[str]:
@@ -249,9 +280,16 @@ def project_refs(proj: Path, needles: list[str], skip: list[Path]) -> list[str]:
     try:
         r = subprocess.run(["git", "-C", str(proj), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
                            capture_output=True, timeout=60)
-        names = [n for n in r.stdout.decode("utf-8", "replace").split("\0") if n] if r.returncode == 0 else []
+        names = [n for n in r.stdout.decode("utf-8", "replace").split("\0") if n] if r.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired):
+        names = None
+    if names is None:  # 不是 git 仓库：直接走目录（跳过常见的大目录）
         names = []
+        for root, dirs, files in os.walk(proj):
+            dirs[:] = [d for d in dirs if d not in (".git", "node_modules", ".venv", "venv", "__pycache__")]
+            names += [str(Path(root, f).relative_to(proj)) for f in files]
+            if len(names) > 20000:
+                break
     hits = []
     for n in names:
         f = proj / n
@@ -276,28 +314,33 @@ def plan_migration(proj: Path, old: Path, data: Path, py: Path) -> dict:
         sys.exit(f"{data} 里已经有同名文件：{', '.join(clash)}。请先手动处理，再重新运行")
     modified = [f for f in KIT_FILES if (old / f).is_file() and not filecmp.cmp(KIT / f, old / f, shallow=False)]
     fn = lambda t: rewrite_text(t, old, data, py)
-    writes, skipped = {}, []
+    fj = lambda t: rewrite_text(t, old, data, py, is_json=True)
+    writes, skipped, leftover = {}, [], []
     for f in integration_files(proj):  # 项目里要改的文件：先在内存里算好、检查过
         try:
             text = f.read_text(encoding="utf-8")
-            new = rewrite_file(text, f.suffix == ".json", fn)
+            new = rewrite_file(text, f.suffix == ".json", fj if f.suffix == ".json" else fn)
         except (UnicodeDecodeError, ValueError) as e:
             if "tools/qa_export" in f.read_text(encoding="utf-8", errors="replace") or str(old) in f.read_text(encoding="utf-8", errors="replace"):
                 skipped.append(f"{f.relative_to(proj)}（{type(e).__name__}）")
             continue
         if new != text:
             writes[f] = new
+        if "tools/qa_export" in new or str(old) in new:  # 改写不了的写法（例如 $CLAUDE_PROJECT_DIR/tools/qa_export）
+            leftover.append(str(f.relative_to(proj)))
     moved_texts = {}
-    for f in move:  # 搬过去的文本文件（记录约定等）里的路径
-        if f.is_file() and f.suffix in (".md", ".txt"):
+    for top in move:  # 搬过去的文本文件（记录约定、config.env 里的路径值，子目录里的也算）
+        for f in ([top] if top.is_file() else sorted(top.rglob("*"))):
+            if not f.is_file() or not (f.suffix in (".md", ".txt") or f.name == "config.env"):
+                continue
             try:
                 text = f.read_text(encoding="utf-8")
             except UnicodeDecodeError:
-                skipped.append(f"{f.name}（不是 UTF-8）")
+                skipped.append(f"{f.relative_to(old)}（不是 UTF-8）")
                 continue
             if fn(text) != text:
-                moved_texts[f.name] = fn(text)
-    others = project_refs(proj, [str(old), "tools/qa_export"], [old, proj / ".gitignore"] + list(writes) + integration_files(proj))
+                moved_texts[str(f.relative_to(old))] = fn(text)
+    others = leftover + project_refs(proj, [str(old), "tools/qa_export"], [old, proj / ".gitignore"] + list(writes) + integration_files(proj))
     return {"old": old, "data": data, "move": move, "modified": modified, "writes": writes,
             "moved_texts": moved_texts, "skipped": skipped, "others": others}
 
@@ -319,9 +362,11 @@ def print_plan(proj: Path, plan: dict) -> None:
 def apply_migration(proj: Path, plan: dict) -> Path:
     """搬配置、改写路径；中途出错就全部恢复原样。旧目录留到安装成功后再删（finish_migration）。"""
     old, data = plan["old"], plan["data"]
+    made_data = not data.exists()
     data.mkdir(parents=True, exist_ok=True)
+    made_conf = not (data / "config.env").exists() and not (old / "config.env").exists()
     backup = data / "migration-backup" / time.strftime("%Y%m%d-%H%M%S")
-    for f in list(plan["writes"]) + [old / m for m in plan["modified"]] + [old / n for n in plan["moved_texts"]]:
+    for f in list(plan["writes"]) + [old / m for m in plan["modified"]] + [old / n for n in plan["moved_texts"]]:  # noqa: E501
         dst = backup / f.relative_to(proj)
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(f, dst)
@@ -331,26 +376,39 @@ def apply_migration(proj: Path, plan: dict) -> Path:
             shutil.move(str(f), str(data / f.name))
             moved.append(f)
         for name, text in plan["moved_texts"].items():
-            (data / name).write_text(text, encoding="utf-8")
+            tmp = data / (name + ".migrating")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, data / name)
         set_env(data / "config.env", "QA_PROJECT_ROOT", str(proj))  # 马上记下属于哪个项目
         os.chmod(data / "config.env", 0o644)
         for f, text in plan["writes"].items():
-            f.write_text(text, encoding="utf-8")
-            written.append(f)
+            written.append(f)  # 先记下：写到一半失败也要从备份还原
+            tmp = f.with_name(f.name + ".migrating")
+            tmp.write_text(text, encoding="utf-8")
+            shutil.copymode(f, tmp)
+            os.replace(tmp, f)
     except Exception as e:
         problems = []
         for f in moved:  # 搬回去；改写过的文本文件用备份还原成原样
             try:
                 shutil.move(str(data / f.name), str(f))
-                if f.name in plan["moved_texts"]:
-                    shutil.copy2(backup / f.relative_to(proj), f)
             except OSError as x:
                 problems.append(f"{f.name}：{x}")
+        for name in plan["moved_texts"]:
+            try:
+                if (old / name).exists():
+                    shutil.copy2(backup / (old / name).relative_to(proj), old / name)
+            except OSError as x:
+                problems.append(f"{name}：{x}")
         for f in written:
             try:
                 shutil.copy2(backup / f.relative_to(proj), f)
             except OSError as x:
                 problems.append(f"{f.relative_to(proj)}：{x}")
+        if not problems and made_conf:
+            (data / "config.env").unlink(missing_ok=True)
+        if not problems and made_data:
+            shutil.rmtree(data, ignore_errors=True)  # 原样都恢复了：这次新建的配置目录（连同备份）不再需要
         if problems:
             print(f"✗ 迁移中途出错（{type(e).__name__}: {e}），恢复时又有问题，请按备份 {backup} 手动处理：{'；'.join(problems)}")
         else:
@@ -375,23 +433,59 @@ def finish_migration(proj: Path, old: Path) -> None:
           "重新加载窗口后，在新会话里说一次「存一下问答」，把这个会话补齐")
 
 
-def update_moved_root(proj: Path, data: Path) -> None:
-    """项目移动或改名过：把配置里的 QA_PROJECT_ROOT 和项目文件里的旧项目路径改成现在的。"""
-    old_root = env_value(data / "config.env", "QA_PROJECT_ROOT")
-    if not old_root or Path(old_root).expanduser().resolve() == proj:
-        return
-    fn = lambda t: re.sub(re.escape(old_root) + r'(?=[/\\"`\s)\]]|$)', lambda m: str(proj), t)
-    for f in integration_files(proj):
+def replace_in(files: list[Path], pairs: list[tuple[str, str]], project_opt: tuple[str, str] | None = None) -> list[Path]:
+    """把文件里的旧路径换成新的（JSON 安全；作为完整参数出现时，路径里有空格会加引号）。返回改过的文件。"""
+    def fn(t: str) -> str:
+        if project_opt:
+            o, n = project_opt
+            t = re.sub(r'--project\s+"?' + re.escape(o) + r'"?(?=[\s`)]|$)', lambda m: f"--project {q(n)}", t)
+        for o, n in sorted(pairs, key=lambda x: -len(x[0])):
+            t = re.sub(r'"' + re.escape(o) + r'"', lambda m: q(n) if " " in n else f'"{n}"', t)
+            t = re.sub(re.escape(o) + r'(?=[\s`)\]]|$)', lambda m: q(n), t)          # 完整的参数
+            t = re.sub(re.escape(o) + r'(?=[/\\])', lambda m: n, t)                    # 路径的前缀
+        return t
+    changed = []
+    for f in files:
         try:
             text = f.read_text(encoding="utf-8")
             new = rewrite_file(text, f.suffix == ".json", fn)
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, OSError):
             continue
         if new != text:
             f.write_text(new, encoding="utf-8")
+            changed.append(f)
+    return changed
+
+
+def profile_texts(data: Path) -> list[Path]:
+    return [f for f in sorted(data.glob("*")) if f.is_file() and f.suffix in (".md", ".txt")]
+
+
+def update_moved_root(proj: Path, data: Path) -> None:
+    """项目移动或改名过：把配置里的 QA_PROJECT_ROOT、项目文件和配置目录里记录约定中的旧项目路径改成现在的。"""
+    old_root = env_value(data / "config.env", "QA_PROJECT_ROOT")
+    if not old_root or Path(old_root).expanduser().resolve() == proj or Path(old_root).expanduser().is_dir():
+        return  # 原来的目录还在：不是移动（复制来的项目会另建配置目录）
+    replace_in(integration_files(proj) + profile_texts(data), [(old_root, str(proj))], (old_root, str(proj)))
     set_env(data / "config.env", "QA_PROJECT_ROOT", str(proj))
     os.chmod(data / "config.env", 0o644)
     print(f"✓ 项目从 {old_root} 移到了 {proj}：已更新配置和项目文件里的路径")
+
+
+def retarget(proj: Path, data: Path, py: Path) -> None:
+    """项目里的命令指向的 Python / kit / 配置目录和现在的不同（中央目录移动过、项目是复制来的）：改成现在的。"""
+    old_py, old_kit, old_home = hooked_commands(proj)
+    pairs = []
+    if old_kit and Path(old_kit).expanduser().resolve() != KIT.resolve() and not Path(old_kit).expanduser().is_dir():
+        pairs.append((old_kit, str(KIT)))
+    if old_home and Path(old_home).expanduser().resolve() != data.resolve():
+        pairs.append((old_home, str(data)))
+        if Path(old_home).expanduser().is_dir():
+            print(f"! 这个项目的命令指向另一个项目的配置目录 {old_home}（项目是复制来的？）：已改成它自己的 {data}")
+    if old_py and Path(old_py).expanduser() != py and not Path(old_py).expanduser().exists():
+        pairs.append((old_py, str(py)))
+    if pairs and replace_in(integration_files(proj), pairs):
+        print("✓ 已把项目里指向旧位置的命令改成现在的：" + "；".join(f"{o} → {n}" for o, n in pairs))
 
 
 # ───────────────────────── 主流程 ─────────────────────────
@@ -406,6 +500,9 @@ def status(proj: Path) -> None:
     old = proj / "tools" / "qa_export"
     home, other_setup = hook_profile(proj)
     if prof:
+        root = env_value(prof / "config.env", "QA_PROJECT_ROOT")
+        if root and Path(root).expanduser().resolve() != proj:
+            print(f"! 项目已从 {root} 移到这里：请重新运行一次安装命令（会自动更新路径），在那之前下面的命令和 hook 都会报错")
         print(f"已集中安装：配置目录 {prof}\n使用的工具：{env_value(prof / 'config.env', 'QA_AGENTS') or 'claude'}")
         print("\n".join(commands(venv_python(CENTRAL / ".venv"), KIT, f" --home {q(prof)}")))
     elif home:
@@ -460,6 +557,9 @@ def main() -> None:
         sys.exit(f"不要装在 {proj}：请指定具体的项目目录")
     if CENTRAL_OK and (proj == CENTRAL or CENTRAL in proj.parents):
         sys.exit(f"{proj} 在本 Skill 的仓库里：请指定要开启归档的项目目录")
+    old_dir = proj / "tools" / "qa_export"
+    if old_dir.is_symlink() or (proj / "tools").is_symlink() or (old_dir.exists() and old_dir.resolve() != proj / "tools" / "qa_export"):
+        sys.exit(f"{old_dir} 是软链接（或在软链接目录里）：会装到别的项目里去。请先把它换成真实的目录，或删掉它再集中安装")
     if a.status:
         return status(proj)
     if a.parent and not page_id(a.parent):
@@ -503,6 +603,7 @@ def main() -> None:
         elif (data / "config.env").exists():
             update_moved_root(proj, data)
         data.mkdir(parents=True, exist_ok=True)
+        retarget(proj, data, py)
     else:
         old.mkdir(parents=True, exist_ok=True)
         for f in changed:

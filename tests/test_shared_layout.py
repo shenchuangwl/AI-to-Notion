@@ -45,6 +45,13 @@ def rule(p: Path) -> str:  # 和 install.rule_path 一样：家目录外的绝�
     return install.rule_path(p)
 
 
+def env_root(d: Path) -> str:
+    for line in (d / "config.env").read_text(encoding="utf-8").splitlines():
+        if line.startswith("QA_PROJECT_ROOT="):
+            return line.split("=", 1)[1]
+    return ""
+
+
 def new_project(name):
     p = tmp / name
     p.mkdir(parents=True)
@@ -199,10 +206,11 @@ oldF = F / "tools" / "qa_export"
 (oldF / ".env").write_text("NOTION_TOKEN=ntn_另一个假密钥\n", encoding="utf-8")
 (oldF / "MY_PROMPT.md").write_text(f"命令：{sys.executable} {oldF / 'record_to_notion.py'} --find x\n", encoding="utf-8")
 md = F / "CLAUDE.md"
-md.write_text(md.read_text(encoding="utf-8") + "\n", encoding="utf-8")
-md.chmod(0o444)  # 写不进去：apply_migration 中途失败
+md_before = md.read_text(encoding="utf-8")
+(F / ".claude").chmod(0o555)  # .claude/ 里写不进去：CLAUDE.md 已改写之后，apply_migration 中途失败
 out = setup(F, "--layout", "shared", ok=False)
-md.chmod(0o644)
+(F / ".claude").chmod(0o755)
+assert md.read_text(encoding="utf-8") == md_before  # 已改写的 CLAUDE.md 也还原了
 assert "已经恢复原样" in out and (oldF / ".env").read_text(encoding="utf-8").startswith("NOTION_TOKEN=ntn_另一个假密钥"), out
 assert not (CENTRAL / "projects" / "proj-f" / ".env").exists()
 assert str(oldF / "record_to_notion.py") in (oldF / "MY_PROMPT.md").read_text(encoding="utf-8")  # 搬回的约定文件是原样
@@ -238,6 +246,78 @@ mdA = (A2 / "CLAUDE.md").read_text(encoding="utf-8").replace("<!-- /notion-recor
 out = setup(A2)
 assert "标记不成对" in out and (A2 / "CLAUDE.md").read_text(encoding="utf-8") == mdA
 print("6 复核修正 OK：空格路径、Bash 前缀、出错恢复、拒绝改回、副本识别、项目移动、--list、保留手改命令、标记保护")
+
+# 7) 第二轮复核：软链接、只有 AGENTS.md 的集中安装、各种命令写法、JSON 不乱改、非 git 项目、复制的项目、
+#    中央目录移动、项目移到带空格的路径、hook 里的 $CLAUDE_PROJECT_DIR、kit 里不带 --home
+# 软链接的 tools/qa_export：拒绝（按项目安装也不行）
+L = new_project("proj-link")
+(L / "tools").mkdir()
+(L / "tools" / "qa_export").symlink_to(oldF)
+assert "是软链接" in setup(L, "--layout", "project", ok=False)
+# 只用 --agent other 集中安装（没有 hook）：副本也认得出
+O = new_project("proj-other")
+setup(O, "--agent", "other")
+r = subprocess.run([sys.executable, "-B", str(copy / "scripts" / "setup_project.py"), str(O), "--status"], capture_output=True, text=True, env=ENV3)
+assert "已集中安装" in r.stdout, r.stdout + r.stderr
+# 各种命令写法：没有解释器、解释器带参数、相对路径带 ./；改不了的写法要报告；没提到旧路径的 JSON 不动
+G = new_project("proj-g")
+setup(G, "--layout", "project", "--no-records")
+oldG = G / "tools" / "qa_export"
+md = G / "CLAUDE.md"
+md.write_text(md.read_text(encoding="utf-8") + f"\n- 记录：`{oldG / 'record_to_notion.py'} --find x`\n- 文档：`python3 -I {oldG / 'doc_to_notion.py'} --file d.md`\n"
+              "- 检查：`./tools/qa_export/.venv/bin/python ./tools/qa_export/qa_to_notion.py --check`\n- 变量：`\"$CLAUDE_PROJECT_DIR\"/tools/qa_export/x`\n", encoding="utf-8")
+team = G / ".claude" / "settings.json"
+team.write_text('{\n    "env": {"A": "b"}\n}', encoding="utf-8")
+(oldG / "config.env").write_text((oldG / "config.env").read_text(encoding="utf-8") + f"QA_TAGS_FILE={oldG / 'mytags.json'}\n", encoding="utf-8")
+(oldG / "mytags.json").write_text("{}", encoding="utf-8")
+out = setup(G, "--layout", "shared", "--dry-run")
+assert "CLAUDE.md" in out.split("项目里还有这些文件提到旧路径")[1], out  # $CLAUDE_PROJECT_DIR 那一行改不了：要报告
+setup(G, "--layout", "shared")
+dataG = CENTRAL / "projects" / "proj-g"
+mdG = (G / "CLAUDE.md").read_text(encoding="utf-8")
+for sname in ("record_to_notion.py", "doc_to_notion.py", "qa_to_notion.py"):
+    assert f"{sys.executable} {KIT / sname} --home {dataG}" in mdG, (sname, mdG[-800:])
+assert "python3 -I" not in mdG and team.read_text(encoding="utf-8") == '{\n    "env": {"A": "b"}\n}'
+assert f"QA_TAGS_FILE={dataG / 'mytags.json'}" in (dataG / "config.env").read_text(encoding="utf-8")
+# 不是 git 仓库的项目：也能扫描到提到旧路径的文件
+N = tmp / "proj-nogit"
+N.mkdir()
+setup(N, "--layout", "project", "--no-records")
+(N / "runbook.md").write_text(f"检查：{N / 'tools' / 'qa_export' / '.venv' / 'bin' / 'python'} x\n", encoding="utf-8")
+assert "runbook.md" in setup(N, "--layout", "shared", "--dry-run")
+# 复制的项目：不接管原项目的配置，给自己新建一份
+X = tmp / "proj-x"
+shutil.copytree(A2, X)
+out = setup(X, "--no-records")
+assert "复制来的" in out, out
+assert env_root(data) == str(A2) and f"--home {data}" not in (X / ".claude" / "settings.local.json").read_text(encoding="utf-8")
+# 中央目录移动过：hook 指着不存在的旧位置 → 照常重装，并把命令改成现在的
+sx = (X / ".claude" / "settings.local.json").read_text(encoding="utf-8")
+(X / ".claude" / "settings.local.json").write_text(sx.replace(str(KIT), "/gone/central/skills/notion-project-sync/kit"), encoding="utf-8")
+mx = (X / "CLAUDE.md").read_text(encoding="utf-8")
+(X / "CLAUDE.md").write_text(mx.replace(str(KIT), "/gone/central/skills/notion-project-sync/kit"), encoding="utf-8")
+out = setup(X, "--no-records")
+assert "/gone/central" not in (X / "CLAUDE.md").read_text(encoding="utf-8") and "/gone/central" not in (X / ".claude" / "settings.local.json").read_text(encoding="utf-8"), out
+# 项目移到带空格的路径：--project 加引号；配置目录里的记录约定也更新；--status 先提示
+A3 = tmp / "moved again" / "proj-a"
+A3.parent.mkdir()
+shutil.move(str(A2), str(A3))
+assert "移到这里" in setup(A3, "--status")
+setup(A3)
+assert f'--project "{A3}"' in (A3 / "CLAUDE.md").read_text(encoding="utf-8")
+assert str(A2) not in (data / "RECORD_PROMPT.md").read_text(encoding="utf-8")
+# 按项目安装时 hook 用 $CLAUDE_PROJECT_DIR（用户手改、有效）：保留
+H = new_project("proj-h")
+setup(H, "--layout", "project", "--no-records")
+sh = json.loads((H / ".claude" / "settings.local.json").read_text(encoding="utf-8"))
+sh["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = '"$CLAUDE_PROJECT_DIR"/tools/qa_export/.venv/bin/python "$CLAUDE_PROJECT_DIR"/tools/qa_export/qa_to_notion.py --hook'
+(H / ".claude" / "settings.local.json").write_text(json.dumps(sh), encoding="utf-8")
+setup(H, "--no-records")
+assert "$CLAUDE_PROJECT_DIR" in json.loads((H / ".claude" / "settings.local.json").read_text(encoding="utf-8"))["hooks"]["SessionEnd"][0]["hooks"][0]["command"]
+# 集中安装在用时，在 Skill 的 kit 里直接运行、不带 --home：报错，不悄悄用错目录
+r = subprocess.run([sys.executable, "-B", str(KIT / "record_to_notion.py"), "--list"], capture_output=True, text=True, env=ENV)
+assert r.returncode != 0 and "--home" in (r.stdout + r.stderr), r.stdout + r.stderr
+print("7 第二轮复核修正 OK")
 
 shutil.rmtree(tmp, ignore_errors=True)
 print("全部通过")
