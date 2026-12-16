@@ -691,8 +691,9 @@ def write_markdown(sess: dict) -> Path:
     parts = [f"# {project_name(sess['cwd'])} · {day_of(turns[0]['ts'])} · {one_line(turns[0]['q'], 40)}",
              "", f"> 会话 `{sess['session_id']}` ｜ {len(turns)} 轮 ｜ 标签：{'、'.join(tags_for(turns)) or '无'}", ""]
     for n, t in enumerate(turns, 1):
+        who = model_label(t)[3:] if t.get("model") else ""  # 与 Notion 页面上的模型标识相同，例：Claude-Claude Opus 5.5 (Thinking)
         parts += [f"## Q{n} · {one_line(t['q'], 60)}", "", f"**🙋 问**（{fmt_ts(t['ts'])}）", "",
-                  t["q"], "", "**🤖 答**", "", t["a"], ""]
+                  t["q"], "", "**🤖 答**" + (f" · {who}" if who else ""), "", t["a"], ""]
         if t["files"]:
             parts += ["**📁 涉及文件**：" + "、".join(f"`{x}`" for x in t["files"]), ""]
         parts += ["---", ""]
@@ -908,6 +909,246 @@ def turn_blocks(n: int, t: dict) -> list[dict]:
     b += md_to_blocks(t["a"])
     b += [empty(), empty(), empty()] + para(SEP)
     return b
+
+
+# ───────────────────────── 统一版式（所有写进 Notion 的资料都按问答页的样子排） ─────────────────────────
+# 参照「问答汇总」问答页（上面的 turn_blocks）：空行 = 空段落；分隔线 = 一行 50 个「—」的段落；
+# 模型标识 = 粗斜体二级标题「#  Claude-…」，前空 3 行、后空 2 行。
+# 一个「单元」与一轮问答同构，只是没有「提问」：
+#   空 3 行、分隔线、单元标题、分隔线、空 1 行、（空 2 行、模型标识、空 2 行）、正文、空 3 行、分隔线
+# 单元标题：记录 = 页首状态段；更新 = 「更新 · 时间」；追加的条目 = 它自己的第一个标题。
+def spacer(n: int) -> list[dict]:
+    return [empty() for _ in range(n)]
+
+
+def sep_block() -> list[dict]:
+    return text_block("paragraph", SEP)
+
+
+def label_block(label: str) -> list[dict]:
+    return text_block("heading_2", label, {"bold": True, "italic": True})
+
+
+def _label_part(label: str) -> list[dict]:
+    return (spacer(2) + label_block(label) + spacer(2)) if label else []
+
+
+def _plain_of(b: dict) -> str:
+    return "".join(x.get("plain_text") or x.get("text", {}).get("content", "")
+                   for x in (b.get(b["type"]) or {}).get("rich_text", []) or [])
+
+
+LABEL_RE = re.compile(r"#\s{1,2}(Claude|Codex)-\S")
+
+
+def _is_label(b: dict) -> bool:
+    return b["type"] == "heading_2" and bool(LABEL_RE.match(_plain_of(b)))
+
+
+def _trim_rich(rt: list[dict], head: int, tail: int) -> list[dict] | None:
+    """从 rich_text 的开头去掉 head 个字符、结尾去掉 tail 个字符（可跨分段）；涉及非文字分段时放弃（返回 None）。"""
+    out = [dict(x) for x in rt]
+    for side, n in (("tail", tail), ("head", head)):
+        while n > 0 and out:
+            i = -1 if side == "tail" else 0
+            seg = out[i]
+            if seg.get("type") != "text":
+                return None
+            c = seg["text"]["content"]
+            if len(c) <= n:
+                n -= len(c)
+                out.pop(i)
+                continue
+            seg = dict(seg)
+            seg["text"] = dict(seg["text"], content=c[:-n] if side == "tail" else c[n:])
+            out[i] = seg
+            n = 0
+    return out
+
+
+def _strip_sep_lines(b: dict, lead: bool, trail: bool) -> dict:
+    """段落外侧手写的分隔线行（版式会自己加）：lead 去掉开头的、trail 去掉结尾的；跨分段也能处理，反复去到没有为止。
+    只处理朝外的一侧，段落中间或朝内一侧的分隔线是作者写的，保留。"""
+    if b["type"] != "paragraph":
+        return b
+    while True:
+        rt = b["paragraph"].get("rich_text") or []
+        plain = "".join(x.get("plain_text") or x.get("text", {}).get("content", "") for x in rt)
+        head = tail = 0
+        if trail:
+            body = plain.rstrip()
+            if body.endswith("\n" + SEP):
+                tail = len(plain) - len(body[:-len(SEP)].rstrip("\n"))
+        if lead:
+            left = plain[:len(plain) - tail]
+            if left.lstrip().startswith(SEP + "\n"):
+                head = len(left) - len(left.lstrip()[len(SEP):].lstrip("\n"))
+        if not (head or tail):
+            return b
+        new = _trim_rich(rt, head, tail)
+        if new is None:
+            return b
+        b = dict(b)
+        b["paragraph"] = dict(b["paragraph"], rich_text=new)
+
+
+def _strip_edges(blocks: list[dict]) -> list[dict]:
+    """去掉首尾多余的版式块（空段落、分隔线段落、Notion 分割线），以及首段开头 / 末段结尾手写的分隔线行，避免与版式重复。"""
+    out = list(blocks)
+    fmt = lambda b: b["type"] == "divider" or (b["type"] == "paragraph" and _plain_of(b).strip() in ("", SEP))
+    while True:
+        n = len(out)
+        while out and fmt(out[0]):
+            out.pop(0)
+        while out and fmt(out[-1]):
+            out.pop()
+        if out:
+            out[0] = _strip_sep_lines(out[0], lead=True, trail=len(out) == 1)
+            out[-1] = _strip_sep_lines(out[-1], lead=len(out) == 1, trail=True)
+        if len(out) == n and not (out and (fmt(out[0]) or fmt(out[-1]))):
+            return out
+
+
+def _take_label(body: list[dict], label: str) -> tuple[list[dict], str]:
+    """开头区域（第一个正文标题之前）已经带着模型标识（例如把导出的页面再写回来）：拿掉标识，以及那一段里
+    导出时留下的独立分隔线段落。内容里的标识优先于传入的标识——历史内容是谁写的就标谁，不用当前会话的模型覆盖。"""
+    body = _strip_edges(body)
+    first_head = next((i for i, b in enumerate(body) if b["type"].startswith("heading_") and not _is_label(b)), len(body))
+    lead, rest = body[:first_head], body[first_head:]
+    found = next((_plain_of(b).strip() for b in lead if _is_label(b)), "")
+    if not found:
+        return body, label
+    is_sep = lambda b: b["type"] == "paragraph" and _plain_of(b).strip() == SEP
+    lead = [b for b in lead if not _is_label(b) and not is_sep(b)]
+    return _strip_edges(lead + rest), found
+
+
+def unit_blocks(title: list[dict], body: list[dict], label: str = "") -> list[dict]:
+    """一个单元（与一轮问答同构）。title 为空时只有一条起始分隔线；label 为空时不加模型标识；标题和正文都空时返回 []。"""
+    title = _strip_edges(title)
+    body, label = _take_label(body, label)
+    if not title and not body:
+        return []
+    head = spacer(3) + sep_block() + ((title + sep_block()) if title else []) + [empty()]
+    return head + _label_part(label) + body + spacer(3) + sep_block()
+
+
+def split_sections(blocks: list[dict]) -> tuple[list[dict], list[list[dict]]]:
+    """页首（第一个分节标题之前的块）+ 各节。分节级别 = 出现至少两次的最高一级标题（只有一个时取最高一级），
+    这一级或更高级的标题开始新的一节：后面单独出现的「# 附录」、开头单独的「### 说明」都不会打乱分节。"""
+    heads = [i for i, b in enumerate(blocks) if b["type"].startswith("heading_") and not _is_label(b)]
+    if not heads:
+        return blocks, []
+    lv = lambda i: int(blocks[i]["type"][-1])
+    counts = {L: sum(1 for i in heads if lv(i) == L) for L in {lv(i) for i in heads}}
+    level = next((L for L in sorted(counts) if counts[L] >= 2), min(counts))
+    starts = [i for i in heads if lv(i) <= level]
+    secs = [blocks[s:e] for s, e in zip(starts, starts[1:] + [len(blocks)])]
+    return blocks[:starts[0]], secs
+
+
+def doc_blocks(blocks: list[dict], label: str = "") -> list[dict]:
+    """整篇文档（新建页面）：空 3 行、分隔线、页首、分隔线、空 1 行、（模型标识）、各大节、空 3 行、分隔线。
+    大节之间：空 3 行、分隔线、空 1 行（与问答页一轮结束后的节奏一致）；节内部保持原样，和问答页的回答一样。"""
+    blocks, label = _take_label(blocks, label)
+    header, secs = split_sections(blocks)
+    if not secs:
+        return unit_blocks([], header, label)
+    # 页首里残留的独立分隔线段落（导出后再写回来时会有）也是版式块，去掉
+    header = [b for b in _strip_edges(header) if not (b["type"] == "paragraph" and _plain_of(b).strip() == SEP)]
+    out = spacer(3) + sep_block() + ((header + sep_block()) if header else []) + [empty()] + _label_part(label)
+    for i, s in enumerate(secs):
+        if i:
+            out += spacer(3) + sep_block() + [empty()]
+        out += _strip_edges(s)
+    return out + spacer(3) + sep_block()
+
+
+def appended_unit(blocks: list[dict], label: str = "") -> list[dict]:
+    """追加到已有页面的一段（经验条目、补充说明等）：第一块是标题（不是模型标识）就把它当单元标题。"""
+    blocks = _strip_edges(blocks)
+    if blocks and blocks[0]["type"].startswith("heading_") and not _is_label(blocks[0]):
+        return unit_blocks(blocks[:1], blocks[1:], label)
+    return unit_blocks([], blocks, label)
+
+
+NO_LABEL = {"none", "无", "不加", "-", "—", "n/a", "na", "未知", "unknown", "auto", "null"}
+
+
+def label_from(value: str) -> str | None:
+    """「模型」的写法统一成问答页的标识；不加返回 ""；认不出返回 None（调用方报错，不猜）。
+    可写：claude-opus-5-5 / Claude Opus 5.5 (Thinking) / Claude-Claude Opus 5.5 / gpt-5.5、Codex-GPT-5.5 (high) / 「#  Claude-…」整行 / 无。"""
+    v = (value or "").strip()
+    if not v or v.lower() in NO_LABEL:
+        return ""
+    if v.startswith("#"):
+        return v if LABEL_RE.match(v) else None
+    if re.fullmatch(r"claude-[a-z]+-\d+(?:-\d{1,2})?(?:-\d{8})?", v):
+        return model_label({"model": v})
+    if re.fullmatch(r"(?i)(gpt-[\w.\-]+|o\d[\w.\-]*)", v):
+        return model_label({"agent": "codex", "model": v.lower()})
+    if re.match(r"(Claude|Codex)-\S", v):
+        return "#  " + v
+    if re.match(r"Claude\s+\w", v):
+        return "#  Claude-" + v
+    return None
+
+
+def session_label(sid: str = "", tail_bytes: int = 8_000_000) -> str:
+    """当前（或指定）Claude Code 会话里、最近一轮 AI 回复所用的模型，按问答页的格式返回「#  Claude-…」。
+    只读会话记录中的两个元数据：模型名、这一轮有没有思考；读不到或出任何错都返回空串，不猜。
+    先读文件末尾一段；这一轮从那段之前就开始了，再从头逐行读一遍（不整份读进内存）。
+    注意：子代理、工作流里的代理与主会话共用会话号，读到的是主会话的模型，这时请显式指定。"""
+    try:
+        sid = (sid or os.environ.get("CLAUDE_CODE_SESSION_ID", "")).strip()
+        if not re.fullmatch(r"[0-9A-Za-z-]{8,64}", sid):
+            return ""
+        files = sorted(PROJECTS_DIR.glob(f"*/{sid}.jsonl"), key=lambda f: f.stat().st_mtime)
+        if not files:
+            return ""
+        path = files[-1]
+        size = path.stat().st_size
+
+        def scan(offset: int):
+            model, thinking, boundary = "", False, False
+            with open(path, "rb") as fh:
+                fh.seek(offset)
+                if offset:
+                    fh.readline()  # 第一行可能是半行
+                for raw_line in fh:
+                    try:
+                        e = json.loads(raw_line.decode("utf-8", "replace"))
+                    except json.JSONDecodeError:
+                        continue
+                    if not isinstance(e, dict) or e.get("isSidechain"):
+                        continue
+                    msg = e.get("message")
+                    msg = msg if isinstance(msg, dict) else {}
+                    content = msg.get("content")
+                    if e.get("type") == "user":
+                        if e.get("isMeta") or e.get("isCompactSummary"):
+                            continue
+                        if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+                            continue
+                        raw = _text_blocks(content)
+                        if TASK_NOTE in raw or not STRIP_TAGS.sub("", raw).strip():
+                            continue
+                        model, thinking, boundary = "", False, True  # 新的一轮
+                    elif e.get("type") == "assistant":
+                        m = msg.get("model")
+                        if not isinstance(m, str) or m in ("", "<synthetic>") or not isinstance(content, list):
+                            continue
+                        model = m
+                        if any(isinstance(b, dict) and b.get("type") in ("thinking", "redacted_thinking") for b in content):
+                            thinking = True
+            return model, thinking, boundary
+
+        model, thinking, boundary = scan(max(0, size - tail_bytes))
+        if not boundary and size > tail_bytes:
+            model, thinking, _ = scan(0)
+        return model_label({"model": model, "thinking": thinking}) if model else ""
+    except Exception:
+        return ""
 
 
 def turn_groups(new: list[tuple[int, dict]]):

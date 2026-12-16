@@ -82,13 +82,15 @@ class FakeD:
         for _ in children: s.n += 1; ids.append({"id": f"n{s.n}"})
         return {"results": ids}
 FD = FakeD(); d.qa.notion = lambda: FD
+d.top_in_order = lambda *a, **k: True  # 这个假客户端不记录块的位置，读回核对顺序在 test_layout 里用真实语义的假接口测
 qa.STATE_FILE = qa.Path(tmp) / "state.json"
 qa.save_state({"version": 2, "pages": {"cccccccc-cccc-cccc-cccc-cccccccccccc": {"num": 15}}, "sessions": {}, "key_page": {}})
 md = "# 标题\n" + "\n\n".join(f"段落 {i}" for i in range(150))
 sys.argv = ["x", "--file", "-", "--page", "c" * 32, "--top"]
 sys.stdin = io.StringIO(md); out = io.StringIO()
 with contextlib.redirect_stdout(out): d.main()
-assert FD.calls[0] == ("first", 100) and FD.calls[1] == ("n100", 51), FD.calls      # 第二批接在第一批最后一块后面
+# 单元版式：空 3 行、分隔线、标题、分隔线、空 1 行、150 段、空 3 行、分隔线 = 161 块；第一批用 position=start 插到最前面
+assert FD.calls[0] == (None, 100) and FD.calls[1] == ("n100", 61), FD.calls      # 第二批接在第一批最后一块后面
 assert qa.load_state()["pages"]["cccccccc-cccc-cccc-cccc-cccccccccccc"]["manual"] is True
 assert "已标记「含手动内容」" in out.getvalue()
 sys.argv = ["x", "--file", "-", "--parent", "c" * 32, "--dry-run"]; sys.stdin = io.StringIO("# T\n## 一\nx\n## 二\ny")
