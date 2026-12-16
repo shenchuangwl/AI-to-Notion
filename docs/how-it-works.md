@@ -24,13 +24,25 @@
    - 单轮内容太长时分批写入，失败后从断点续传，不会重复。
 5. 页面在 Notion 里被删掉时，下次同步按原编号和原标题重建。
 
+## 记录和文档的模型标识
+
+记录（`record_to_notion.py`）和文档（`doc_to_notion.py`）按问答页的版式写，模型标识（如「#  Claude-Claude Opus 5.5 (Thinking)」）说明内容是哪个模型写的。它这样确定：
+
+1. 记录写了字段「模型」、文档给了 `--label <模型>` 时，直接用它；写「无」或 `--label none` 就不加。这两种情况都不读会话记录。
+2. 否则读当前 Claude Code 会话的会话记录：会话号取环境变量 `CLAUDE_CODE_SESSION_ID`（记录写了「会话」字段时用它），文件是 `~/.claude/projects/*/<会话号>.jsonl`。先读文件末尾 8 MB，最近一轮从更早的位置开始时再从头逐行读一遍。只取最近一轮回复的模型名和这一轮有没有思考，子代理的消息不算。
+3. 读不到（不在 Claude Code 里运行、找不到文件、格式认不出）就不加，不猜。写进 Notion 和本地文件的只有生成的模型标识，会话记录里的其他内容都不写出。
+
+- 子代理、工作流里的代理与主会话共用会话号，读到的是主会话的模型，所以它们要写明「模型」或 `--label`。
+- 记录的 `--dry-run` 不读会话记录。Notion 不可用时，记录连同写入当时定下的模型一起暂存，`--flush` 只用暂存文件里的「模型」，不读会话记录。
+- `doc_to_notion.py --plain` 不加版式，也不读会话记录。
+
 ## 重建命令的保护
 
 `--rebuild-stale` / `--rebuild-all` 会把页面移入 Notion 回收站（30 天内可恢复），再重新生成。下面这些页面会被跳过：
 
 - 对应的会话文件已经不在了（例如 Claude Code 默认约 30 天后清理旧会话）；
 - 属于别的项目（本项目的页面被移到别的父页面下的照样重建，重建在它现在所在的位置）；
-- 用 `doc_to_notion.py` 往里写过手动内容。
+- 用 `doc_to_notion.py` 往里写过手动内容（写进第一批就标记）。
 
 ## 安全设计
 
@@ -38,7 +50,7 @@
   - Skill 和约定（CLAUDE.md / AGENTS.md）都要求 AI 不读、不显示这个文件。Claude Code 还会在项目设置里加拒绝规则（按项目安装：`Read(**/tools/qa_export/.env)`；集中安装：`Read(<中央目录>/projects/**/.env)`）；本 Skill 没有为 Codex 配置按文件禁读：Codex 的 permissions 配置里有 filesystem deny_read，由沙箱执行（未验证；在 danger-full-access 下不起作用），所以实际靠 AGENTS.md 约定。
   - 拒绝规则挡得住 Read 工具和点名读取这个文件的命令，挡不住 `grep -r` 这类不点名的命令，也挡不住自己去打开文件的脚本。需要强制隔离时，请开启 Claude Code 的沙箱（sandbox）。
   - `setup_project.py --env-from` 在文件之间复制密钥，不会打印出来。
-- **会话记录**：只由脚本解析。Claude Code 安装时加 `Read(~/.claude/projects/**/*.jsonl)` 拒绝规则；同时选了 `codex` 时，Claude Code 还会禁读 `~/.codex/sessions/**` 和 `~/.codex/archived_sessions/**`。Codex 这边靠 AGENTS.md 约定（原因同上）。
+- **会话记录**：只由脚本解析，AI 不打开。问答归档解析整份记录（只取白名单内容）；记录和文档脚本只从当前 Claude Code 会话的记录里取模型名和有没有思考（见上面「记录和文档的模型标识」），不想让它们读就写明模型或写「无」。Claude Code 安装时加 `Read(~/.claude/projects/**/*.jsonl)` 拒绝规则；同时选了 `codex` 时，Claude Code 还会禁读 `~/.codex/sessions/**` 和 `~/.codex/archived_sessions/**`。Codex 这边靠 AGENTS.md 约定（原因同上）。
 - **打码**：写入 Notion 和本地副本之前，统一替换以下内容：
   - 形如 `api_key / secret / token / password = 值` 的赋值；
   - `sk-`、`ntn_`、`secret_`、`ghp_`、`github_pat_`、`xox?-` 开头的令牌；

@@ -16,7 +16,7 @@ description: Use when 用户要把 Claude Code、Codex 等 AI 编程工具的项
 ## 必守规则
 
 1. **只用普通页面**：不建数据库，也不建视图（项目负责人定的，Notion 会同步到 Obsidian，普通页面更简洁）。
-2. **不碰密钥和原始记录**：不读、不显示配置目录里的 `.env`；`~/.claude/projects/`、`~/.codex/sessions/`、`~/.codex/archived_sessions/` 下的会话记录只交给脚本处理，不要打开。
+2. **不碰密钥和原始记录**：不读、不显示配置目录里的 `.env`；`~/.claude/projects/`、`~/.codex/sessions/`、`~/.codex/archived_sessions/` 下的会话记录只交给脚本处理，不要打开（记录和文档脚本要加模型标识时，自己从当前会话的记录里取模型名，不用你读）。
 3. **只用本地脚本写**：脚本可用时只用它写 Notion，不用 curl，也不用 Notion MCP 直接写。
 4. **一次性的批量写入先预览**：补传历史、写完整记录文档、重建页面、往已有页面插内容，都先 `--dry-run`，用户确认后再写。`--retitle` 没有预览，用之前先告诉用户：它只改脚本自动起的标题。会话结束时的自动归档，以及项目 CLAUDE.md / AGENTS.md 约定里的自动记录，已经得到授权，不用每次确认。
 5. **不编造**：只写确认过的事实，分清已执行、未执行和建议；时间只用可靠来源，拿不准就写「时间未知」。
@@ -67,7 +67,7 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent <claude|c
      - Claude Code：重新加载窗口（VS Code：Developer: Reload Window）。
      - Codex：两步信任，缺一步 hook 都不会运行。① 信任项目：第一次在这个项目里打开 Codex 时答应信任提示（非交互运行用 `codex exec --trust`）；② 运行 `/hooks`，审核并信任 `qa_to_notion.py --hook` 这个 SessionEnd hook。Codex 在会话开始时加载 hook，所以安装所在的这个会话不会被自动归档：在之后的新会话里说一次「存一下问答」就会补上（在安装的那个会话里说，只能补上已经结束的轮次）。
      - 其他工具：约定写在 AGENTS.md；工具不读 AGENTS.md 时，请用户把那一节复制到它读取的说明文件里。
-- **升级**：集中安装时，在 `<中央目录>` 里 `git pull` 就升级了所有项目的代码；之后对每个项目再运行一次安装命令，同步 hook、命令和 CLAUDE.md 里的记录约定（CLAUDE.md 里已有的其他节、`RECORD_PROMPT.md` 本身不会被改）。按项目安装时，再运行一次同一条命令：覆盖工具包代码；`.env`、`RECORD_PROMPT.md`、CLAUDE.md 里已有的一节不动；`config.env` 只补新配置项（`--agent` 会改 `QA_AGENTS`）；AGENTS.md 里带标记的一节按新版本更新。
+- **升级**：集中安装时，在 `<中央目录>` 里 `git pull` 就升级了所有项目的代码；之后对每个项目再运行一次安装命令，同步 hook、命令和 CLAUDE.md 里的记录约定（CLAUDE.md 里已有的其他节、`RECORD_PROMPT.md` 本身不会被改）。按项目安装时，再运行一次同一条命令：覆盖工具包代码；`.env`、`RECORD_PROMPT.md`、CLAUDE.md 里已有的一节不动；`config.env` 只补新配置项（`--agent` 会改 `QA_AGENTS`）；AGENTS.md 里带标记的一节按新版本更新。新版本的记录约定模板有新内容时（例如字段「模型」），`RECORD_PROMPT.md` 不会自动更新：征得用户同意后，对照 `kit/RECORD_PROMPT.template.md` 把新内容补进去，集中安装时再运行一次安装命令。
 - **Python**：需要 3.10 或更新。`python3 --version` 低于 3.10（例如 macOS 自带的 3.9）时，改用 `python3.12` 之类的命令运行安装脚本。
 
 ## 日常用法
@@ -77,7 +77,7 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent <claude|c
 | 要做的事 | 做法 |
 |---|---|
 | 问答归档 | 自动：会话结束时由 hook 写入「问答汇总 / N. 主题」。想马上同步并起标题：Claude Code 用 `/save-qa [标题]`；Codex 运行 `<问答命令> --current codex --title "<标题>"`。其他工具没有这项功能 |
-| 需求 / 问题 / 决策记录 | 按记录约定（配置目录里的 `RECORD_PROMPT.md`；Claude Code 由 CLAUDE.md 引入或写在 CLAUDE.md 里，其他工具先读这个文件），在最终回答**之前**调用 `<记录命令>`（先 `--find` 查重）；Claude Code 手动整理：`/save-req` |
+| 需求 / 问题 / 决策记录 | 按记录约定（配置目录里的 `RECORD_PROMPT.md`；Claude Code 由 CLAUDE.md 引入或写在 CLAUDE.md 里，其他工具先读这个文件），在最终回答**之前**调用 `<记录命令>`（先 `--find` 查重）；Claude Code 手动整理：`/save-req`。字段「模型」一般不写（脚本取当前会话的模型）；在子代理或工作流里写记录时，写自己的模型或「无」 |
 | 完整记录文档 | 见下一节 |
 | 检查连接 | `<问答命令> --check`，`<记录命令> --check` |
 | 重建、改标题 | `<问答命令> --rebuild-stale`、`--rebuild-all`、`--retitle`，用前先确认。含手动内容的页面、别的项目的页面会被跳过 |
@@ -92,8 +92,9 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent <claude|c
    - **开头**：元数据，包括类型、标签、一句话摘要、日期。
    - **上半部分**：问题背景 → 用户原始提示词（用代码块保留原文）→ 初始诊断 → 日志与现状 → 根因（分开写事实、推断、结论）→ 方案决策 → 执行过程（按时间顺序）→ 验证结果（量化）。
    - **下半部分**：完整命令或脚本（破坏性操作标明风险）→ AI 的最终解答 → 可复用的 Skill 或标准范式（用户要求时才写）。
-3. 先运行 `<文档命令> --file DOC.md --parent <页面> --dry-run`，把预览给用户看；确认后去掉 `--dry-run` 再写。要写进已有页面，用 `--page <页面>`，加 `--top` 插到页首。
-4. 版式由脚本统一加（与问答页一致：空行、50 个「—」的分隔线、粗斜体模型标识「#  Claude-…」），Markdown 里不要自己写分隔线行或空段落。模型标识默认从当前 Claude Code 会话读取（`--label auto`），读不到就不加；文档不是 AI 写的就加 `--label none`；`--layout plain` 按原样转换。
+3. 先运行 `<文档命令> --file DOC.md --parent <页面> --dry-run`，把预览给用户看；确认后去掉 `--dry-run` 再写。要写进已有页面，用 `--page <页面>`，加 `--top` 插到页面最前面。
+4. 版式由脚本统一加（与问答页一致：空行、50 个「—」的分隔线、粗斜体模型标识「#  Claude-…」），Markdown 里不要自己写分隔线行或空段落。模型标识默认从当前 Claude Code 会话读取（`--label auto`：脚本读当前会话的会话记录，只取最近一轮回复的模型名和有没有思考），读不到就不加；文档不是 AI 写的就加 `--label none`；`--plain` 按原样转换（不加空行、分隔线和模型标识）。内容开头已经带着模型标识时（例如导出的问答页）用内容里的，`--label` 不起作用；预览里的「模型标识」就是实际会写入的。
+5. **在子代理或工作流里运行时**：它们和主会话共用会话号，自动读到的是主会话的模型，所以要写明 `--label <自己的模型>` 或 `--label none`。
 
 ## 没有本地脚本时（claude.ai 网页版等）
 
