@@ -239,4 +239,40 @@ code, out = run("--file", "-", "--page", PAGE, "--top", "--plain", stdin="x\n")
 hint = next(ln for ln in out.splitlines() if ln.startswith("提示：插到最前面的请求被拒绝"))
 assert len(hint) < 160 and "（Reject: 内容有误 很长的说明" in hint and hint.endswith("改为插在第一个块之后重试"), hint
 assert code == 1 and "第 1/1 批写入失败" in out and FA.calls == ["start", "after"] and len(FA.k[PAGE]) == 2, out
+# 7) 预览取标识的步骤必须和版式实际写入的一致：长度 1～4 的块序列（空行、分隔线、正文、大节 / 小节标题、
+#    两种模型标识、Notion 分割线）× 新建 / 追加 × 有无 --label，逐一核对 written_label 和版式交给 _label_part 的标识。
+#    （多个标识、没有分节的新建页面：版式只取第一个标识，预览以前误取第二个）
+import itertools  # noqa: E402
+
+KINDS = {"E": lambda: [qa.empty()], "S": qa.sep_block, "P": lambda: qa.text_block("paragraph", "正文"),
+         "H": lambda: qa.text_block("heading_2", "一节"), "h": lambda: qa.text_block("heading_3", "小节"),
+         "A": lambda: qa.label_block(FABLE), "B": lambda: qa.label_block(LAB),
+         "D": lambda: [{"object": "block", "type": "divider", "divider": {}}]}
+seen = []
+orig_part = qa._label_part
+qa._label_part = lambda lab: (seen.append(lab), orig_part(lab))[1]
+checked = 0
+try:
+    for n in range(1, 5):
+        for combo in itertools.product(KINDS, repeat=n):
+            blocks = [b for k in combo for b in KINDS[k]()]
+            for new_page in (True, False):
+                for passed in ("", "#  Claude-Claude Haiku 5.5"):
+                    seen.clear()
+                    out = (qa.doc_blocks if new_page else qa.appended_unit)(blocks, passed)
+                    assert len(seen) <= 1, (combo, seen)
+                    if not seen:  # 版式什么也不写（只有空行、分隔线）：预览另有提示，这里不比
+                        assert out == [], (combo, new_page)
+                        continue
+                    got, _ = d.written_label(blocks, passed, new_page)
+                    assert got == seen[0], (combo, new_page, passed, got, seen[0])
+                    checked += 1
+finally:
+    qa._label_part = orig_part
+assert checked > 10000, checked
+# 两轮导出（没有分节标题）新建页面：预览和写入都用第一个标识
+two = (qa.text_block("paragraph", "问一") + qa.label_block(FABLE) + qa.text_block("paragraph", "答一") + qa.sep_block()
+       + qa.text_block("paragraph", "问二") + qa.label_block(LAB) + qa.text_block("paragraph", "答二"))
+assert d.written_label(two, "", True) == (FABLE, True) and labels(qa.doc_blocks(two, ""))[0] == FABLE
+
 print("test_fixes_doc OK")

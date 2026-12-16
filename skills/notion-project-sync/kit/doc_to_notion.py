@@ -114,15 +114,14 @@ def mark_manual(pid: str) -> bool:
 
 
 def written_label(blocks: list[dict], label: str, new_page: bool) -> tuple[str, bool]:
-    """版式实际会写入的模型标识，以及它是不是取自内容自带的标识（预览用）。按 qa.doc_blocks（新建页面）、
-    qa.appended_unit（写入已有页面：第一块是标题就当单元标题，从它后面算开头区域）的步骤调用 qa._take_label：
-    开头区域自带的标识优先于传入的 --label / 会话模型。改这两个函数时这里要跟着改。"""
+    """版式实际会写入的模型标识，以及它是不是取自内容自带的标识（预览用）。按 qa.doc_blocks（新建页面：有没有分节，
+    标识都只取一次）、qa.appended_unit（写入已有页面：第一块是标题就当单元标题，从它后面算开头区域）的步骤调用
+    qa._take_label：开头区域自带的标识优先于传入的 --label / 会话模型。改这两个函数时这里要跟着改
+    （tests/test_fixes_doc.py 会逐一核对预览和实际写入的标识）。"""
     body = qa._strip_edges(blocks)
     if not new_page and body and body[0]["type"].startswith("heading_") and not qa._is_label(body[0]):
         body = body[1:]
-    rest, got = qa._take_label(body, label)
-    if new_page and not qa.split_sections(rest)[1]:
-        got = qa._take_label(rest, got)[1]  # 没有分节时 doc_blocks 交给 unit_blocks，那里会再取一次
+    got = qa._take_label(body, label)[1]
     return got, bool(qa._take_label(body, "")[1])
 
 
