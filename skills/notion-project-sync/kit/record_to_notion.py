@@ -7,8 +7,15 @@ record_to_notion.py：把项目里的需求 / 问题 / 决策记录写入 Notion
 纯页面、不用数据库（与「问答汇总」一致，同步到 Obsidian 后是干净的 Markdown）。
 Notion 密钥只从工具配置目录的 .env 读取（按项目安装是 tools/qa_export/，集中安装是 <中央目录>/projects/<项目>/），AI 不接触密钥，也不直接调 Notion API。
 
-每条记录一页，标题「N. 【问题】标题 · BUG-20261129-01」；页首一行状态，正文按模板分节；
-用编号更新时：页首状态行原地改写，进展以「更新 · 时间」追加在页尾。
+每条记录一页，标题「N. 【问题】标题 · BUG-20261129-01」；正文按模板分节。版式与「问答汇总」问答页的一轮同构（一个「单元」）：
+空 3 行、分隔线、页首状态段、分隔线、空 1 行、（空 2 行、模型标识、空 2 行）、正文、空 3 行、分隔线，页首状态段是第 5 块。
+用编号更新时：页首状态段原地改写，进展以同样的单元追加在页尾，单元标题是「更新 · 时间」（正文里的小节降一级）。
+
+字段「模型」（可选）决定单元里的模型标识（粗斜体「#  Claude-…」，与问答页相同）：
+  不写、留空或写 auto：读当前 Claude Code 会话里最近一轮回复所用的模型（只读模型名和有没有思考），读不到就不加；
+  写「无」：不加；也可直接写 Claude Opus 5.5 (Thinking)、claude-opus-5-5、gpt-5.5 等，认不出的写法报错，不猜。
+  子代理、工作流里的代理与主会话共用会话号，读到的是主会话的模型：它们写记录时要显式写「模型」，或写「无」。
+  暂存时把写入当时定下的模型写进暂存文件；--flush 补传只用暂存文件里记下的「模型」，不读会话。
 
 用法：
   record_to_notion.py --file REC.md          新建一条记录；字段区带「编号」时改为更新那条记录
@@ -18,7 +25,7 @@ Notion 密钥只从工具配置目录的 .env 读取（按项目安装是 tools/
   record_to_notion.py --list                 最近的 10 条记录
   record_to_notion.py --init                 创建目录页（首次写入时也会自动创建）
   record_to_notion.py --check                检查密钥、目标页面和目录页
-  record_to_notion.py --flush                重传因 Notion 不可用而暂存的记录
+  record_to_notion.py --flush                重传因 Notion 不可用而暂存的记录（模型标识用写入时记下的，不读会话）
 
 .env 配置（密钥文件）：
   NOTION_REQ_PAGE_ID   目录页放在哪个页面下（链接或 ID，可选，默认 NOTION_PARENT_PAGE_ID 即「问答汇总」）
@@ -160,6 +167,8 @@ def parse_record(text: str) -> dict:
         errs.append(f"编号「{rec['id']}」格式不对，应形如 BUG-20261129-01；新建记录请删掉编号行")
     if rec["model"].lower() == "auto":
         rec["model"] = ""  # 与不写相同：从写这条记录的会话读取
+    # 与其他自由文本一样打码，且在校验之前：暂存文件整份打码，补传时读到的也是打码后的写法，两条路结果一致
+    rec["model"] = qa.redact(rec["model"])
     if rec["model"] and qa.label_from(rec["model"]) is None:
         errs.append(f"模型「{rec['model']}」认不出：写成 Claude Opus 5.5、claude-opus-5-5、gpt-5.5，或写「无」不加")
     if raw.get("type"):
@@ -187,6 +196,8 @@ def parse_record(text: str) -> dict:
         errs.append("正文为空：字段区后面要写记录内容")
     elif len(body) > MAX_BODY:
         errs.append(f"正文过长（{len(body)} 字），上限 {MAX_BODY}：只写结论和要点，不要粘贴日志或代码全文")
+    elif not qa._strip_edges(qa.md_to_blocks(body)):  # 版式会去掉首尾的分隔线和空段落，写进去就是空正文
+        errs.append("正文为空：只有分隔线，没有内容")
     if errs:
         raise RecordError("记录未保存，请修改后重试：\n- " + "\n- ".join(errs))
 
@@ -397,14 +408,16 @@ def stash(text: str, reason: str, force_new: bool = False, label: str | None = N
         text = re.sub(r"^(\s*---[ \t]*\n)", rf"\g<1>会话: {sid}\n", text.lstrip("﻿"), count=1)
     if label is not None:
         # 模型在写入时就定下来：补传（--flush）可能在别的会话、别的模型下进行，那时不能再读会话。
-        # 只看字段区（两行 --- 之间）；字段区里写的是 auto 或没写，就换成 / 补上写入当时定下的模型
+        # 只看字段区（两行 --- 之间）；字段区里写的是 auto、留空（都可带「 # 注释」）或没写，就换成 / 补上写入当时定下的模型。
+        # 只用 [ \t]，不用 \s：不会跨行吞掉下一行
         value = label.lstrip("# ").strip() or "无"
         m = re.match(r"(\s*---[ \t]*\n)(.*?)(\n---[ \t]*(?:\n|$))", text.lstrip("﻿"), re.S)
         if m:
             head = m.group(2)
-            if re.search(r"(?mi)^\s*(模型|model)\s*[:：]\s*auto\s*(#.*)?$", head):
-                head = re.sub(r"(?mi)^(\s*(?:模型|model)\s*[:：]\s*)auto\s*(#.*)?$", lambda x: x.group(1) + value, head)
-            elif not re.search(r"(?m)^\s*(模型|model)\s*[:：]", head):
+            auto = r"(?mi)^([ \t]*(?:模型|model)[ \t]*)[:：][ \t]*(?:auto)?[ \t]*(?:#.*)?$"
+            if re.search(auto, head):
+                head = re.sub(auto, lambda x: f"{x.group(1)}: {value}", head)
+            elif not re.search(r"(?mi)^[ \t]*(模型|model)[ \t]*[:：]", head):
                 head = f"模型: {value}\n" + head
             text = m.group(1) + head + m.group(3) + text.lstrip("﻿")[m.end():]
     # 文件名带 -force：--flush 时沿用 --force-new
@@ -415,7 +428,8 @@ def stash(text: str, reason: str, force_new: bool = False, label: str | None = N
 
 # ───────────────────────── 新建 / 更新 ─────────────────────────
 def resolve_label(rec: dict, from_session: bool = True) -> str:
-    """记录的模型标识：字段「模型」优先；否则（仅在写入当时）从写这条记录的会话读取；都没有就不加，不猜。"""
+    """记录的模型标识：字段「模型」优先（parse_record 里已打码）；否则（仅在写入当时）从写这条记录的会话读取；都没有就不加，不猜。
+    注意：子代理、工作流里的代理与主会话共用会话号，从会话读到的是主会话的模型，所以它们要显式写「模型」或写「无」。"""
     if rec.get("model"):
         return qa.label_from(rec["model"]) or ""
     return qa.session_label(rec.get("session", "")) if from_session else ""
@@ -455,7 +469,7 @@ def upsert(client, rec: dict, force_new: bool = False) -> str:
             title = (f"{r['num']}. " if r["num"] is not None else "") + f"【{typ}】{rec['title']} · {rec['id']}"
         body_blocks = qa.md_to_blocks(rec["body"])
         for b in body_blocks:  # 更新里的小节降一级，挂在「更新 · 时间」下面（按块处理，不碰代码块里的 #）
-            if b["type"] in ("heading_1", "heading_2"):
+            if b["type"] in ("heading_1", "heading_2") and not qa._is_label(b):  # 模型标识不降级：留给版式识别，和新建一样只有一个
                 nt = f"heading_{int(b['type'][-1]) + 1}"
                 b[nt] = b.pop(b["type"])
                 b["type"] = nt

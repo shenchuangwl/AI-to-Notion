@@ -691,7 +691,8 @@ def write_markdown(sess: dict) -> Path:
     parts = [f"# {project_name(sess['cwd'])} · {day_of(turns[0]['ts'])} · {one_line(turns[0]['q'], 40)}",
              "", f"> 会话 `{sess['session_id']}` ｜ {len(turns)} 轮 ｜ 标签：{'、'.join(tags_for(turns)) or '无'}", ""]
     for n, t in enumerate(turns, 1):
-        who = model_label(t)[3:] if t.get("model") else ""  # 与 Notion 页面上的模型标识相同，例：Claude-Claude Opus 5.5 (Thinking)
+        # 与 Notion 页面上的模型标识相同，例：Claude-Claude Opus 5.5 (Thinking)；模型名不是字符串（会话记录异常）时不写，不中断整次同步
+        who = model_label(t)[3:] if isinstance(t.get("model"), str) and t["model"] else ""
         parts += [f"## Q{n} · {one_line(t['q'], 60)}", "", f"**🙋 问**（{fmt_ts(t['ts'])}）", "",
                   t["q"], "", "**🤖 答**" + (f" · {who}" if who else ""), "", t["a"], ""]
         if t["files"]:
@@ -938,7 +939,8 @@ def _plain_of(b: dict) -> str:
                    for x in (b.get(b["type"]) or {}).get("rich_text", []) or [])
 
 
-LABEL_RE = re.compile(r"#\s{1,2}(Claude|Codex)-\S")
+# 「#  Claude-…」「#  Codex-…」只看开头；Codex 没有模型名时 model_label 给出的「#  Codex」「#  Codex (high)」要整行只有这些
+LABEL_RE = re.compile(r"#\s{1,2}(Claude|Codex)-\S|#\s{1,2}Codex(?: \([^\s()]+\))?\s*$")
 
 
 def _is_label(b: dict) -> bool:
@@ -961,6 +963,8 @@ def _trim_rich(rt: list[dict], head: int, tail: int) -> list[dict] | None:
                 continue
             seg = dict(seg)
             seg["text"] = dict(seg["text"], content=c[:-n] if side == "tail" else c[n:])
+            if "plain_text" in seg:  # 从 Notion 读回的块带 plain_text：一起改，否则下一轮按旧文字再去一次，把正文删掉
+                seg["plain_text"] = seg["text"]["content"]
             out[i] = seg
             n = 0
     return out
@@ -1010,17 +1014,17 @@ def _strip_edges(blocks: list[dict]) -> list[dict]:
 
 
 def _take_label(body: list[dict], label: str) -> tuple[list[dict], str]:
-    """开头区域（第一个正文标题之前）已经带着模型标识（例如把导出的页面再写回来）：拿掉标识，以及那一段里
-    导出时留下的独立分隔线段落。内容里的标识优先于传入的标识——历史内容是谁写的就标谁，不用当前会话的模型覆盖。"""
+    """开头区域（第一个正文标题之前）已经带着模型标识（例如把导出的页面再写回来）：只拿掉第一个标识，以及它前面
+    导出时留下的独立分隔线段落；它后面的内容原样保留（多轮导出里第二轮起的标识、轮与轮之间的分隔线都留在正文里）。
+    内容里的标识优先于传入的标识——历史内容是谁写的就标谁：单元用第一个标识，后面各轮仍标着各自的模型。"""
     body = _strip_edges(body)
     first_head = next((i for i, b in enumerate(body) if b["type"].startswith("heading_") and not _is_label(b)), len(body))
-    lead, rest = body[:first_head], body[first_head:]
-    found = next((_plain_of(b).strip() for b in lead if _is_label(b)), "")
-    if not found:
+    at = next((i for i in range(first_head) if _is_label(body[i])), None)
+    if at is None:
         return body, label
     is_sep = lambda b: b["type"] == "paragraph" and _plain_of(b).strip() == SEP
-    lead = [b for b in lead if not _is_label(b) and not is_sep(b)]
-    return _strip_edges(lead + rest), found
+    lead = [b for b in body[:at] if not is_sep(b)]
+    return _strip_edges(lead + body[at + 1:]), _plain_of(body[at]).strip()
 
 
 def unit_blocks(title: list[dict], body: list[dict], label: str = "") -> list[dict]:
@@ -1050,10 +1054,10 @@ def split_sections(blocks: list[dict]) -> tuple[list[dict], list[list[dict]]]:
 def doc_blocks(blocks: list[dict], label: str = "") -> list[dict]:
     """整篇文档（新建页面）：空 3 行、分隔线、页首、分隔线、空 1 行、（模型标识）、各大节、空 3 行、分隔线。
     大节之间：空 3 行、分隔线、空 1 行（与问答页一轮结束后的节奏一致）；节内部保持原样，和问答页的回答一样。"""
+    if not split_sections(blocks)[1]:
+        return unit_blocks([], blocks, label)  # 没有分节：整篇就是一个单元，模型标识由 unit_blocks 拿（只拿一次）
     blocks, label = _take_label(blocks, label)
     header, secs = split_sections(blocks)
-    if not secs:
-        return unit_blocks([], header, label)
     # 页首里残留的独立分隔线段落（导出后再写回来时会有）也是版式块，去掉
     header = [b for b in _strip_edges(header) if not (b["type"] == "paragraph" and _plain_of(b).strip() == SEP)]
     out = spacer(3) + sep_block() + ((header + sep_block()) if header else []) + [empty()] + _label_part(label)
@@ -1077,7 +1081,8 @@ NO_LABEL = {"none", "无", "不加", "-", "—", "n/a", "na", "未知", "unknown
 
 def label_from(value: str) -> str | None:
     """「模型」的写法统一成问答页的标识；不加返回 ""；认不出返回 None（调用方报错，不猜）。
-    可写：claude-opus-5-5 / Claude Opus 5.5 (Thinking) / Claude-Claude Opus 5.5 / gpt-5.5、Codex-GPT-5.5 (high) / 「#  Claude-…」整行 / 无。"""
+    可写：claude-opus-5-5 / Claude Opus 5.5 (Thinking) / Claude-Claude Opus 5.5 / gpt-5.5、Codex-GPT-5.5 (high) /
+    Codex、Codex (high)（Codex 没有模型名时）/ 「#  Claude-…」「#  Codex…」整行 / 无。"""
     v = (value or "").strip()
     if not v or v.lower() in NO_LABEL:
         return ""
@@ -1087,7 +1092,7 @@ def label_from(value: str) -> str | None:
         return model_label({"model": v})
     if re.fullmatch(r"(?i)(gpt-[\w.\-]+|o\d[\w.\-]*)", v):
         return model_label({"agent": "codex", "model": v.lower()})
-    if re.match(r"(Claude|Codex)-\S", v):
+    if LABEL_RE.match("#  " + v):  # Claude-… / Codex-…，以及 Codex、Codex (high)
         return "#  " + v
     if re.match(r"Claude\s+\w", v):
         return "#  Claude-" + v

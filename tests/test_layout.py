@@ -164,7 +164,7 @@ sys.stdin = io.StringIO("页首一行\n\n## 一\n甲\n\n## 二\n乙\n")
 with contextlib.redirect_stdout(io.StringIO()):
     d.main()
 assert [txt(b) for b in FA2.k["C"]] == ["", "", "", qa.SEP, "页首一行", qa.SEP, "", "一", "甲", "", "", "", qa.SEP, "", "二", "乙", "", "", "", qa.SEP]
-sys.argv = ["x", "--file", "-", "--page", "a" * 32, "--layout", "plain", "--dry-run"]
+sys.argv = ["x", "--file", "-", "--page", "a" * 32, "--plain", "--dry-run"]
 sys.stdin = io.StringIO("## t\nx\n")
 out = io.StringIO()
 with contextlib.redirect_stdout(out):
