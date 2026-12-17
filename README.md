@@ -268,7 +268,7 @@ python3 <Skill 目录>/scripts/setup_project.py <项目目录> --agent claude \
 
 可选：在配置目录放一个 `tags.json`（UTF-8 编码），自定义本地副本里的自动标签，格式见 [examples/tags.json](examples/tags.json)。
 
-记录约定 `<配置目录>/RECORD_PROMPT.md` 在安装时由模板生成（按项目安装时 CLAUDE.md 用 `@` 引入；集中安装时原文写进 CLAUDE.md，改完要再运行一次安装命令）。建议在「什么时候记录」一节写清本项目的判断依据，例如哪些目录、端口、专有名词算在范围内。升级时它不会被覆盖：新版本模板（工具包里的 `RECORD_PROMPT.template.md`）新增的内容要自己对照补上，例如可选字段「模型」（见 [CHANGELOG.md](CHANGELOG.md)）。
+记录约定 `<配置目录>/RECORD_PROMPT.md` 在安装时由模板生成（按项目安装时 CLAUDE.md 用 `@` 引入；集中安装时原文写进 CLAUDE.md，改完要再运行一次安装命令）。建议在「什么时候记录」一节写清本项目的判断依据，例如哪些目录、端口、专有名词算在范围内。升级时它不会被覆盖：新版本模板（工具包里的 `RECORD_PROMPT.template.md`）新增的内容要自己对照补上，例如可选字段「模型」；CLAUDE.md 里问答归档那一节（来自 `claude_md_snippet.md`）同理（见 [CHANGELOG.md](CHANGELOG.md)）。
 
 ## 使用方法
 
@@ -300,7 +300,7 @@ Codex 没有这两个命令：说「存一下问答」，AI 会按 `AGENTS.md` �
 |---|---|
 | `setup_project.py [项目目录]` | `--status`（看装在哪里、用什么命令）、`--layout shared\|project`、`--agent claude,codex,other`、`--parent 页面链接`、`--env-from 路径`、`--no-records`、`--dry-run`；`--dir-title`、`--scope-text`、`--modules`、`--signals`、`--excludes`（只在首次安装时生效） |
 | `$QA`（qa_to_notion.py） | 不带参数：补传 / 重跑（可重复）；`--dry-run`：只统计（显示「待上传」轮数）、写本地副本；`--check`；`--title 标题`（Codex 里配 `--current codex`：当前会话 = 本项目最近更新的 Codex 会话）；`--retitle`；`--rebuild-stale` / `--rebuild-all`（加 `--dry-run` 先列出会重建和会跳过的页面）；`--full`：保留中间过程文字 |
-| `$REC`（record_to_notion.py） | `--file 文件` 或 `--file -`（标准输入）；`--find 关键词`；`--list`；`--check`；`--flush`；`--dry-run`；`--force-new`。记录的字段区可选「模型」：不写时取当前 Claude Code 会话的模型，写「无」不加；在子代理或工作流里写记录时要写明 |
+| `$REC`（record_to_notion.py） | `--file 文件` 或 `--file -`（标准输入）；`--find 关键词`；`--list`；`--check`；`--flush`；`--dry-run`；`--force-new`。记录的字段区可选「模型」：不写时取当前 Claude Code 会话的模型，写「无」不加；在子代理、工作流或从 Claude Code 里启动的其他程序（如 Codex）里写记录时要写明 |
 | `$DOC`（doc_to_notion.py） | `--file 文件`，配合 `--parent 页面 [--title 标题]` 新建子页面，或 `--page 页面 [--top]` 写入已有页面（`--top`：插到页面最前面；请求被拒绝时改为插在第一个块之后；写完读回核对顺序，不一致时以非 0 退出）；`--plain`：按原样转换，不加版式；`--label auto\|none\|<模型>`：模型标识（默认 `auto`，取当前 Claude Code 会话的模型；内容开头自带的优先）；`--dry-run` |
 | `$CODE`（code_sync.py） | `路径…`、`--ext .py .md`、`--exclude 目录`、`--dry-run`。可选功能，把代码文件同步成页面；不同步 `.env`、`config.env`、点文件和本地副本，上传前打码 |
 
@@ -396,7 +396,8 @@ $DOC --file <你的文档>.md --parent "<页面链接>" --dry-run   # 示例文�
 | `记录未保存，请修改后重试` | 字段不合格（类型、模块不在可选范围等） | 按提示改正后重试；可选模块在 `config.env` 的 `REQ_MODULES` |
 | `已暂存` | Notion 暂时不可用 | 恢复后运行 `$REC --flush` |
 | `模型「…」认不出` / `--label「…」认不出` | 模型的写法认不出，脚本不猜 | 写成 `Claude Opus 5.5`、`claude-opus-5-5`、`gpt-5.5`，或写「无」/ `--label none` |
-| 记录或文档上的模型标识不是写它的那个模型 | 在子代理、工作流里的代理里写的：它们与主会话共用会话号，读到的是主会话的模型 | 写明模型：记录加「模型: …」，文档加 `--label "…"`；不要标识就写「无」/ `--label none` |
+| 记录或文档上没有模型标识 | 读不到当前会话的模型：不在 Claude Code 里运行（例如在 Codex 里）、运行环境读不到会话记录、当前这一轮还没有回复；或者写了「模型: 无」/ `--label none`，或用了 `--plain` | 需要标识时写明：记录加「模型: …」，文档加 `--label "…"` |
+| 记录或文档上的模型标识不是写它的那个模型 | 在子代理、工作流里的代理，或从 Claude Code 里启动的其他程序（例如在 Claude Code 里用命令启动的 Codex）里写的：它们继承主会话的会话号，读到的是主会话的模型 | 写明模型：记录加「模型: …」，文档加 `--label "…"`；不要标识就写「无」/ `--label none` |
 | `doc_to_notion.py --top` 报「已写入，但页首顺序和预期不一致」 | 写完读回页首核对时，新块的位置或顺序和预期不一致 | 内容已经写入：到 Notion 核对、手动调整，不要直接重跑 |
 | 安装时报 `工具包不完整` | Skill 目录缺文件（例如上传时丢了文件） | 重新复制或上传完整的 Skill；本仓库不使用以 `.` 开头的文件，因为 claude.ai 上传时会丢掉它们 |
 | `/skills` 里有两个 notion-project-sync | 本机和账户各有一份 | 本机版本占用短名；保留一份即可，或保证两份内容一致 |
@@ -411,7 +412,7 @@ $DOC --file <你的文档>.md --parent "<页面链接>" --dry-run   # 示例文�
 - **只写普通页面**：不建数据库，也不上传附件（这是设计选择）。
 - **没有测试过**：macOS、Windows，以及通过 Notion 连接器（claude.ai 网页版）写入的路径。
 - **依赖会话记录的内部格式**：Claude Code、Codex 升级后，解析规则可能需要调整（有离线测试覆盖已知格式）。
-- **自动模型标识只认 Claude Code**：记录和文档脚本靠 `CLAUDE_CODE_SESSION_ID` 找当前会话的会话记录。在 Codex 等工具里读不到，不加标识；需要时写明「模型」或 `--label`。
+- **自动模型标识只认 Claude Code**：记录和文档脚本靠 `CLAUDE_CODE_SESSION_ID` 找当前会话的会话记录。在 Codex 等工具里读不到，不加标识（从 Claude Code 里启动的会继承这个变量，读到的是 Claude Code 会话的模型）；需要时写明「模型」或 `--label`。
 
 ## 贡献
 
