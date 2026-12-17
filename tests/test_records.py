@@ -92,10 +92,12 @@ title = cps(d)[0]["child_page"]["title"]
 rid = r.RID_RE.search(title).group(0)
 assert title == f"1. 【问题】控制台断线后 15 秒内未自动重连 · {rid}" and rid.endswith("-01"), title
 pg = cps(d)[0]["id"]
-head = txt(F.kids[pg][1])
+# 版式与问答页一轮同构：空 3 行、分隔线、页首状态段、分隔线、空 1 行、正文……、空 3 行、分隔线（测试会话没有会话记录 → 不加模型标识）
+assert [txt(b) for b in F.kids[pg][:4]] == ["", "", "", qa.SEP] and txt(F.kids[pg][-1]) == qa.SEP and [txt(b) for b in F.kids[pg][-4:-1]] == ["", "", ""]
+head = txt(F.kids[pg][4])
 assert head.startswith("类型：问题 ｜ 状态：进行中 ｜ 级别：中 ｜ 模块：控制台、内核\n编号：" + rid), head
 assert "会话：0f0e0d0c" in head and "涉及文件：web/web_console/app.py、web/web_console/live.py" in head and "关联编号：V3-59、v2-#19" in head
-assert txt(F.kids[pg][2]) == qa.SEP and F.kids[pg][4]["type"] == "heading_2"
+assert txt(F.kids[pg][5]) == qa.SEP and txt(F.kids[pg][6]) == "" and F.kids[pg][7]["type"] == "heading_2"
 body = str(F.kids[pg])
 assert "abcdefghijklmnop1234" not in body and "api_key=***" in body
 assert "+07" in head or "+" in head
@@ -113,11 +115,13 @@ UPD = f"---\n编号: {rid.lower()}\n状态: 已修复\n模块: 部署\n文件: w
 n0 = len(F.kids[pg])
 code, msg = run("--file", "-", stdin=UPD)
 assert code == 0 and f"已更新 {rid}" in msg and "（状态：进行中 → 已解决）" in msg, msg
-head = txt(F.kids[pg][1])
+head = txt(F.kids[pg][4])
 assert "状态：已解决" in head and "模块：控制台、内核、部署与托管" in head, head
 assert "涉及文件：web/web_console/app.py、web/web_console/live.py、web/deploy/lib.sh" in head and "会话：0f0e0d0c" in head and "关联编号：V3-59、v2-#19" in head, head
 tail = [txt(b) for b in F.kids[pg][n0:]]
-assert tail[2] == qa.SEP and tail[3].startswith("更新 · ") and F.kids[pg][n0 + 3]["type"] == "heading_2" and F.kids[pg][n0 + 4]["type"] == "heading_3" and "→ 已解决" in tail[3] and "本次进展" in tail, tail[:6]
+assert tail[:4] == ["", "", "", qa.SEP] and tail[4].startswith("更新 · ") and tail[5] == qa.SEP and tail[6] == "", tail[:8]
+assert F.kids[pg][n0 + 4]["type"] == "heading_2" and F.kids[pg][n0 + 7]["type"] == "heading_3" and "→ 已解决" in tail[4] and "本次进展" in tail, tail[:8]
+assert tail[-4:] == ["", "", "", qa.SEP], tail[-4:]
 assert cps(d)[0]["child_page"]["title"] == title
 code, msg = run("--file", "-", stdin=f"---\n编号: {rid}\n类型: 需求\n---\n正文")
 assert code == 2 and "不一致" in msg
@@ -143,7 +147,7 @@ F.create = real
 code, msg = run("--flush")
 pend = os.listdir(os.path.join(tmp, "req", "_pending"))
 assert code == 0 and "已新建" in msg and not pend, msg
-assert "会话：0f0e0d0c" in txt(F.kids[cps(d)[-1]["id"]][1])
+assert "会话：0f0e0d0c" in txt(F.kids[cps(d)[-1]["id"]][4])  # 页首状态段在第 5 块
 print("6 暂存与补传 OK")
 
 # 7) 长正文分批 + 决策默认状态 + check
@@ -151,7 +155,7 @@ long = "---\n类型: 决策\n标题: 长文\n模块: 文档\n---\n" + "\n\n".joi
 code, msg = run("--file", "-", stdin=long)
 assert code == 0 and "已新建 DEC-" in msg, msg
 last = cps(d)[-1]["id"]
-assert len(F.kids[last]) > 100 and "状态：已决定" in txt(F.kids[last][1])
+assert len(F.kids[last]) > 100 and "状态：已决定" in txt(F.kids[last][4])
 code, msg = run("--check")
 assert code == 0 and "已有 4 条记录" in msg, msg
 print("7 长正文 / 默认状态 / check OK\n全部通过")

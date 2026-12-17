@@ -7,8 +7,16 @@ record_to_notion.py：把项目里的需求 / 问题 / 决策记录写入 Notion
 纯页面、不用数据库（与「问答汇总」一致，同步到 Obsidian 后是干净的 Markdown）。
 Notion 密钥只从工具配置目录的 .env 读取（按项目安装是 tools/qa_export/，集中安装是 <中央目录>/projects/<项目>/），AI 不接触密钥，也不直接调 Notion API。
 
-每条记录一页，标题「N. 【问题】标题 · BUG-20261129-01」；页首一行状态，正文按模板分节；
-用编号更新时：页首状态行原地改写，进展以「更新 · 时间」追加在页尾。
+每条记录一页，标题「N. 【问题】标题 · BUG-20261129-01」；正文按模板分节。版式与「问答汇总」问答页的一轮同构（一个「单元」）：
+空 3 行、分隔线、页首状态段、分隔线、空 1 行、（空 2 行、模型标识、空 2 行）、正文、空 3 行、分隔线，页首状态段是第 5 块。
+用编号更新时：页首状态段原地改写，进展以同样的单元追加在页尾，单元标题是「更新 · 时间」（正文里的小节降一级）。
+
+字段「模型」（可选）决定单元里的模型标识（粗斜体「#  Claude-…」，与问答页相同）：
+  不写、留空或写 auto：读当前 Claude Code 会话里最近一轮回复所用的模型（只取模型名和有没有思考），读不到就不加；
+  写「无」：不加；也可直接写 Claude Opus 5.5 (Thinking)、claude-opus-5-5、gpt-5.5 等，认不出的写法报错，不猜。
+  子代理、工作流里的代理与主会话共用会话号（从 Claude Code 里启动的其他程序，如 Codex，也一样），读到的是主会话的模型：
+  它们写记录时要显式写「模型」，或写「无」。
+  暂存时把写入当时定下的模型写进暂存文件；--flush 补传只用暂存文件里记下的「模型」，不读会话。
 
 用法：
   record_to_notion.py --file REC.md          新建一条记录；字段区带「编号」时改为更新那条记录
@@ -18,7 +26,7 @@ Notion 密钥只从工具配置目录的 .env 读取（按项目安装是 tools/
   record_to_notion.py --list                 最近的 10 条记录
   record_to_notion.py --init                 创建目录页（首次写入时也会自动创建）
   record_to_notion.py --check                检查密钥、目标页面和目录页
-  record_to_notion.py --flush                重传因 Notion 不可用而暂存的记录
+  record_to_notion.py --flush                重传因 Notion 不可用而暂存的记录（模型标识用写入时记下的，不读会话）
 
 .env 配置（密钥文件）：
   NOTION_REQ_PAGE_ID   目录页放在哪个页面下（链接或 ID，可选，默认 NOTION_PARENT_PAGE_ID 即「问答汇总」）
@@ -92,7 +100,7 @@ KEY_ALIAS = {"类型": "type", "type": "type", "标题": "title", "title": "titl
              "priority": "priority", "编号": "id", "id": "id",
              "文件": "files", "涉及文件": "files", "files": "files",
              "关联": "refs", "关联编号": "refs", "refs": "refs",
-             "会话": "session", "session": "session"}
+             "会话": "session", "session": "session", "模型": "model", "model": "model"}
 COLORS = {"需求": "blue", "问题": "red", "决策": "purple",
           "待处理": "gray", "进行中": "yellow", "待负责人决定": "orange", "已解决": "green",
           "已决定": "purple", "已搁置": "brown",
@@ -127,6 +135,17 @@ def _norm(value: str, allowed: list[str], alias: dict, label: str, errs: list[st
     return ""
 
 
+def demote_sections(blocks: list[dict]) -> list[dict]:
+    """更新里的小节降一级，挂在「更新 · 时间」下面（按块处理，不碰代码块里的 #）。
+    模型标识不降级：留给版式识别，和新建一样只有一个。原地修改并返回 blocks。"""
+    for b in blocks:
+        if b["type"] in ("heading_1", "heading_2") and not qa._is_label(b):
+            nt = f"heading_{int(b['type'][-1]) + 1}"
+            b[nt] = b.pop(b["type"])
+            b["type"] = nt
+    return blocks
+
+
 def parse_record(text: str) -> dict:
     text = text.lstrip("﻿")
     m = re.match(r"\s*---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)(.*)", text, re.S)
@@ -145,19 +164,25 @@ def parse_record(text: str) -> dict:
             continue
         key = KEY_ALIAS.get(km.group(1).strip().lower())
         if not key:
-            errs.append(f"未知字段「{km.group(1).strip()}」，可用：类型、标题、模块、状态、优先级、编号、文件、关联")
+            errs.append(f"未知字段「{km.group(1).strip()}」，可用：类型、标题、模块、状态、优先级、编号、文件、关联、模型")
             continue
         val = km.group(2).strip()
-        if key in ("type", "status", "priority", "modules"):  # 只有取值固定的字段允许「 # 注释」，标题、关联编号原样保留
+        if key in ("type", "status", "priority", "modules", "model"):  # 只有取值固定的字段允许「 # 注释」，标题、关联编号原样保留
             val = re.sub(r"\s+#\s.*$", "", val).strip()
         raw[key] = val
 
     rec = {"id": raw.get("id", "").upper(), "title": raw.get("title", ""), "body": body,
-           "session": raw.get("session", ""), "type": "", "status": "", "priority": "",
+           "session": raw.get("session", ""), "model": raw.get("model", ""), "type": "", "status": "", "priority": "",
            "modules": [], "files": _split(raw.get("files", "")),
            "refs": _split(raw.get("refs", ""))}  # 原样保留：文档里既有 V3-59 也有 v2-#19
     if rec["id"] and not re.fullmatch(r"(REQ|BUG|DEC)-\d{8}-\d{2,}", rec["id"]):
         errs.append(f"编号「{rec['id']}」格式不对，应形如 BUG-20261129-01；新建记录请删掉编号行")
+    if rec["model"].lower() == "auto":
+        rec["model"] = ""  # 与不写相同：从写这条记录的会话读取
+    # 与其他自由文本一样打码，且在校验之前：暂存文件整份打码，补传时读到的也是打码后的写法，两条路结果一致
+    rec["model"] = qa.redact(rec["model"])
+    if rec["model"] and qa.label_from(rec["model"]) is None:
+        errs.append(f"模型「{rec['model']}」认不出：写成 Claude Opus 5.5、claude-opus-5-5、gpt-5.5，或写「无」不加")
     if raw.get("type"):
         rec["type"] = _norm(raw["type"], list(TYPES), TYPE_ALIAS, "类型", errs)
     if raw.get("status"):
@@ -183,6 +208,11 @@ def parse_record(text: str) -> dict:
         errs.append("正文为空：字段区后面要写记录内容")
     elif len(body) > MAX_BODY:
         errs.append(f"正文过长（{len(body)} 字），上限 {MAX_BODY}：只写结论和要点，不要粘贴日志或代码全文")
+    elif not qa._strip_edges(qa.md_to_blocks(body)):  # 版式会去掉首尾的分隔线和空段落，写进去就是空正文
+        errs.append("正文为空：只有分隔线，没有内容")
+    elif not qa._take_label(demote_sections(qa.md_to_blocks(body)) if rec["id"] else qa.md_to_blocks(body), "")[0]:
+        # 只有模型标识（可带分隔线）：版式拿走它后正文为空。更新按降级后的块判断（「# ***#  Claude-…***」降一级后就是标识）
+        errs.append("正文为空：只有模型标识，没有内容")
     if errs:
         raise RecordError("记录未保存，请修改后重试：\n- " + "\n- ".join(errs))
 
@@ -291,8 +321,9 @@ def ensure_dir(client) -> str:
     if not found:
         page = client.pages.create(
             parent={"type": "page_id", "page_id": parent}, properties=qa.title_prop(DIR_TITLE),
-            children=qa.text_block("paragraph", f"{SCOPE}的需求、问题与负责人决策，由 AI 在对话中按约定自动记录。"
-                                                "每条一页，标题带编号；后续进展在原页追加，原文不改。"))
+            children=qa.spacer(3) + qa.sep_block()
+            + qa.text_block("paragraph", f"{SCOPE}的需求、问题与负责人决策，由 AI 在对话中按约定自动记录。"
+                                         "每条一页，标题带编号；后续进展在原页追加，原文不改。") + qa.sep_block())
         found = page["id"]
         print(f"已在目标页面下创建目录页「{DIR_TITLE}」：{page.get('url') or page_url(found)}")
     remember_dir(found, parent)
@@ -367,15 +398,16 @@ def write_local(rid: str, rec: dict, url: str, created: bool, ts: str) -> Path:
     d = local_dir()
     d.mkdir(parents=True, exist_ok=True)
     f = d / f"{rid}.md"
+    who = (rec.get("shown_label", rec.get("label")) or "").lstrip("# ").strip()  # 与页面上的标识一致（upsert 定下）
     meta = (f"> 类型：{rec['type'] or '—'} ｜ 状态：{rec['status'] or '—'} ｜ "
-            f"模块：{'、'.join(rec['modules']) or '—'} ｜ Notion：{url}")
+            f"模块：{'、'.join(rec['modules']) or '—'} ｜ " + (f"模型：{who} ｜ " if who else "") + f"Notion：{url}")
     if created or not f.exists():
         parts = [f"# {rid} · {rec['title'] or '（标题见 Notion）'}", "", meta]
         if rec["files"]:
             parts += ["", "涉及文件：" + "、".join(f"`{x}`" for x in rec["files"])]
         if rec["refs"]:
             parts += ["", "关联编号：" + "、".join(rec["refs"])]
-        parts += ["", f"## {'新建' if created else '更新'} · {ts}", "", rec["body"], ""]
+        parts += ["", f"## {'新建' if created else '更新'} · {ts}" + (f"（模型：{who}）" if who and created else ""), "", rec["body"], ""]
         f.write_text("\n".join(parts), encoding="utf-8")
     else:
         with open(f, "a", encoding="utf-8") as fh:
@@ -383,12 +415,26 @@ def write_local(rid: str, rec: dict, url: str, created: bool, ts: str) -> Path:
     return f
 
 
-def stash(text: str, reason: str, force_new: bool = False) -> None:
+def stash(text: str, reason: str, force_new: bool = False, label: str | None = None) -> None:
     d = local_dir() / "_pending"
     d.mkdir(parents=True, exist_ok=True)
     sid = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
     if sid and not re.search(r"(?m)^\s*(会话|session)\s*[:：]", text):
         text = re.sub(r"^(\s*---[ \t]*\n)", rf"\g<1>会话: {sid}\n", text.lstrip("﻿"), count=1)
+    if label is not None:
+        # 模型在写入时就定下来：补传（--flush）可能在别的会话、别的模型下进行，那时不能再读会话。
+        # 只看字段区（两行 --- 之间）；字段区里写的是 auto、留空（都可带「 # 注释」）或没写，就换成 / 补上写入当时定下的模型。
+        # 只用 [ \t]，不用 \s：不会跨行吞掉下一行
+        value = label.lstrip("# ").strip() or "无"
+        m = re.match(r"(\s*---[ \t]*\n)(.*?)(\n---[ \t]*(?:\n|$))", text.lstrip("﻿"), re.S)
+        if m:
+            head = m.group(2)
+            auto = r"(?mi)^([ \t]*(?:模型|model)[ \t]*)[:：][ \t]*(?:auto)?[ \t]*(?:#.*)?$"
+            if re.search(auto, head):
+                head = re.sub(auto, lambda x: f"{x.group(1)}: {value}", head)
+            elif not re.search(r"(?mi)^[ \t]*(模型|model)[ \t]*[:：]", head):
+                head = f"模型: {value}\n" + head
+            text = m.group(1) + head + m.group(3) + text.lstrip("﻿")[m.end():]
     # 文件名带 -force：--flush 时沿用 --force-new
     f = d / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}{'-force' if force_new else ''}.md"
     f.write_text(qa.redact(text), encoding="utf-8")
@@ -396,6 +442,15 @@ def stash(text: str, reason: str, force_new: bool = False) -> None:
 
 
 # ───────────────────────── 新建 / 更新 ─────────────────────────
+def resolve_label(rec: dict, from_session: bool = True) -> str:
+    """记录的模型标识：字段「模型」优先（parse_record 里已打码）；否则（仅在写入当时）从写这条记录的会话读取；都没有就不加，不猜。
+    注意：子代理、工作流里的代理与主会话共用会话号（从 Claude Code 里启动的其他程序，如 Codex，也一样），
+    从会话读到的是主会话的模型，所以它们要显式写「模型」或写「无」。"""
+    if rec.get("model"):
+        return qa.label_from(rec["model"]) or ""
+    return qa.session_label(rec.get("session", "")) if from_session else ""
+
+
 def upsert(client, rec: dict, force_new: bool = False) -> str:
     d = ensure_dir(client)
     now = _now()
@@ -403,6 +458,8 @@ def upsert(client, rec: dict, force_new: bool = False) -> str:
     sid = rec["session"]
     existing = records(client, d)
     para = lambda s: qa.text_block("paragraph", s)
+    if "label" not in rec:  # 正常写入时由 cmd_file 先定好；--flush 时只用暂存文件里记下的「模型」
+        rec["label"] = resolve_label(rec, from_session=False)
 
     if rec["id"]:  # ── 更新已有记录：页首状态行原地更新，进展追加在页尾
         r = next((x for x in existing if x["rid"] == rec["id"]), None)
@@ -426,14 +483,10 @@ def upsert(client, rec: dict, force_new: bool = False) -> str:
         title = r["title"]
         if rec["title"]:
             title = (f"{r['num']}. " if r["num"] is not None else "") + f"【{typ}】{rec['title']} · {rec['id']}"
-        body_blocks = qa.md_to_blocks(rec["body"])
-        for b in body_blocks:  # 更新里的小节降一级，挂在「更新 · 时间」下面（按块处理，不碰代码块里的 #）
-            if b["type"] in ("heading_1", "heading_2"):
-                nt = f"heading_{int(b['type'][-1]) + 1}"
-                b[nt] = b.pop(b["type"])
-                b["type"] = nt
-        blocks = ([qa.empty(), qa.empty()] + para(qa.SEP)
-                  + qa.text_block("heading_2", f"更新 · {ts}{change}") + body_blocks)
+        body_blocks = demote_sections(qa.md_to_blocks(rec["body"]))
+        rec["shown_label"] = qa._take_label(body_blocks, rec["label"])[1]  # 实际写入的标识（正文开头自带的优先），本地副本写它
+        # 与问答页一轮同构的「单元」：空 3 行、分隔线、更新标题、分隔线、（模型标识）、正文、空 3 行、分隔线
+        blocks = qa.unit_blocks(qa.text_block("heading_2", f"更新 · {ts}{change}"), body_blocks, rec["label"])
         url = page_url(r["id"])
         written = False  # 顺序：先追加进展，再改页首状态行和标题；一步都没写成时才交给调用方暂存重试
         try:
@@ -472,7 +525,10 @@ def upsert(client, rec: dict, force_new: bool = False) -> str:
     title = f"{seq}. {core} · {rid}"
     head = header_text(rid, rec["type"], rec["status"], rec["priority"], rec["modules"],
                        rec["files"], rec["refs"], ts, sid)
-    groups = list(qa.batches([qa.empty()] + para(head) + para(qa.SEP) + [qa.empty()] + qa.md_to_blocks(rec["body"])))
+    # 页首状态段放在第 5 块（前面是空 3 行和分隔线），更新时按前 10 块查找它
+    body_blocks = qa.md_to_blocks(rec["body"])
+    rec["shown_label"] = qa._take_label(body_blocks, rec["label"])[1]  # 实际写入的标识（正文开头自带的优先），本地副本写它
+    groups = list(qa.batches(qa.unit_blocks(para(head), body_blocks, rec["label"])))
     page = client.pages.create(parent={"type": "page_id", "page_id": d}, properties=qa.title_prop(title),
                                children=groups[0])
     url = page.get("url") or page_url(page["id"])
@@ -497,6 +553,8 @@ def cmd_file(path: str, dry: bool, force_new: bool) -> None:
     if path != "-" and not Path(path).is_file():
         die(f"文件不存在：{path}")
     text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+    # 统一换行：标准输入不转换 CRLF / CR（文件经 read_text 已转换），解析、暂存、补传看到的是同一份文字
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     try:
         rec = parse_record(text)
     except RecordError as e:
@@ -509,8 +567,9 @@ def cmd_file(path: str, dry: bool, force_new: bool) -> None:
         return
     if body_len > WARN_BODY:
         print(f"提示：正文 {body_len} 字，偏长；以后尽量只写结论和要点")
+    rec["label"] = resolve_label(rec)  # 写入当时就定下模型标识（暂存后补传也沿用它）
     if not notion_ready():
-        return stash(text, "NOTION_TOKEN 未配置", force_new)
+        return stash(text, "NOTION_TOKEN 未配置", force_new, rec["label"])
     client = qa.notion()
     with qa.file_lock():
         try:
@@ -518,7 +577,7 @@ def cmd_file(path: str, dry: bool, force_new: bool) -> None:
         except RecordError as e:
             die(str(e))
         except Exception as e:  # 网络 / 权限 / Notion 故障：先暂存，不丢记录
-            stash(text, f"{type(e).__name__}: {str(e)[:200]}", force_new)
+            stash(text, f"{type(e).__name__}: {str(e)[:200]}", force_new, rec["label"])
 
 
 def cmd_flush(force_new: bool = False) -> None:
