@@ -19,7 +19,7 @@ doc_to_notion.py：把一篇 Markdown 文档写成 Notion 普通页面（不用�
   写入已有页面 = 单元版式：与一轮问答同构，第一块是标题就当单元标题。
   --label auto（默认，不分大小写）从当前 Claude Code 会话读取模型，读不到就不加；--label none 不加；
       也可直接给「Claude Opus 5.5」。内容开头（第一个正文标题之前）自带的模型标识优先于 --label 和会话模型，
-      --label none 也去不掉它；预览里显示的就是实际会写入的标识。
+      --label none 也去不掉它；预览里显示的就是这一次运行会写入的标识（确认后另起一轮再写时，用 --label 写明预览里的标识）。
   --plain 按原样转换（不加空行、分隔线和模型标识）。
 
 密钥只从 .env 读取；写入前统一打码；文字按 Notion 限制自动切分、分批（每次 ≤ 100 块）。
@@ -157,10 +157,11 @@ def main() -> None:
         body = md  # 写入已有页面时保留文档里的 # 标题
     hits = count_redactions(md)
     blocks = qa.md_to_blocks(qa.redact(body))
-    auto = a.label.strip().lower() == "auto"
-    label = "" if a.plain else (qa.session_label() if auto else qa.label_from(a.label))
+    label_arg = qa.redact(a.label)  # 与记录字段「模型」一样先打码：写入、预览、报错都只用打码后的写法
+    auto = label_arg.strip().lower() == "auto"
+    label = "" if a.plain else (qa.session_label() if auto else qa.label_from(label_arg))
     if label is None:
-        sys.exit(f"--label「{a.label}」认不出：写成 Claude Opus 5.5、claude-opus-5-5、gpt-5.5、none 或 auto")
+        sys.exit(f"--label「{label_arg}」认不出：写成 Claude Opus 5.5、claude-opus-5-5、gpt-5.5、none 或 auto")
     if not a.plain:
         shown, from_content = written_label(blocks, label, bool(a.parent))
         blocks = qa.doc_blocks(blocks, label) if a.parent else qa.appended_unit(blocks, label)

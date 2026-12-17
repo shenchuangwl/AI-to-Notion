@@ -1,6 +1,6 @@
 """doc_to_notion 复核修正：--plain（取代 --layout plain）、--label auto 不分大小写和首尾空白、预览显示实际写入的模型标识
 （内容开头自带的优先）、--top 后备方式读回核对（新块数是 100 的倍数时）、「含手动内容」只标记一次且出错不中断写入、
-插到最前面被拒绝时的提示。全部在临时目录里用假的 Notion 客户端，不访问网络。"""
+插到最前面被拒绝时的提示、--label 的值先打码。全部在临时目录里用假的 Notion 客户端，不访问网络。"""
 import contextlib
 import io
 import json
@@ -274,5 +274,21 @@ assert checked > 10000, checked
 two = (qa.text_block("paragraph", "问一") + qa.label_block(FABLE) + qa.text_block("paragraph", "答一") + qa.sep_block()
        + qa.text_block("paragraph", "问二") + qa.label_block(LAB) + qa.text_block("paragraph", "答二"))
 assert d.written_label(two, "", True) == (FABLE, True) and labels(qa.doc_blocks(two, ""))[0] == FABLE
+
+# 8) --label 的值与正文、标题一样先打码（假的 64 位字母数字密钥，命中 SECRET_PATTERNS 的 64 位规则）：
+#    预览、写入的标识、认不出时的报错都只有打码后的写法，不出现原值
+KEY = "A1b2C3d4" * 8
+assert qa.redact(f"Claude Opus 5.5 {KEY}") == "Claude Opus 5.5 ***"
+for args in (("--page", PAGE), ("--parent", PARENT, "--title", "T")):
+    code, out = run("--file", "-", *args, "--label", f"Claude Opus 5.5 {KEY}", "--dry-run", stdin="## 条目\n内容\n")
+    assert code == 0 and "；模型标识：Claude-Claude Opus 5.5 ***\n" in out and KEY not in out, (args, out)
+    FA = use(FakeAPI(OLD))
+    code, out = run("--file", "-", *args, "--label", f"Claude Opus 5.5 {KEY}", stdin="## 条目\n内容\n")
+    page = FA.k["C" if "--parent" in args else PAGE]
+    assert code == 0 and labels(page) == ["#  Claude-Claude Opus 5.5 ***"], (args, labels(page), out)
+    assert KEY not in out and KEY not in json.dumps(page, ensure_ascii=False), (args, out)
+for bad in (f"xx {KEY}", KEY):  # 打码后仍认不出：报错里只有打码后的写法
+    code, out = run("--file", "-", "--page", PAGE, "--label", bad, "--dry-run", stdin="x")
+    assert code == 1 and f"--label「{qa.redact(bad)}」认不出" in out and KEY not in out, (bad, out)
 
 print("test_fixes_doc OK")

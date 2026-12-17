@@ -12,9 +12,10 @@ Notion 密钥只从工具配置目录的 .env 读取（按项目安装是 tools/
 用编号更新时：页首状态段原地改写，进展以同样的单元追加在页尾，单元标题是「更新 · 时间」（正文里的小节降一级）。
 
 字段「模型」（可选）决定单元里的模型标识（粗斜体「#  Claude-…」，与问答页相同）：
-  不写、留空或写 auto：读当前 Claude Code 会话里最近一轮回复所用的模型（只读模型名和有没有思考），读不到就不加；
+  不写、留空或写 auto：读当前 Claude Code 会话里最近一轮回复所用的模型（只取模型名和有没有思考），读不到就不加；
   写「无」：不加；也可直接写 Claude Opus 5.5 (Thinking)、claude-opus-5-5、gpt-5.5 等，认不出的写法报错，不猜。
-  子代理、工作流里的代理与主会话共用会话号，读到的是主会话的模型：它们写记录时要显式写「模型」，或写「无」。
+  子代理、工作流里的代理与主会话共用会话号（从 Claude Code 里启动的其他程序，如 Codex，也一样），读到的是主会话的模型：
+  它们写记录时要显式写「模型」，或写「无」。
   暂存时把写入当时定下的模型写进暂存文件；--flush 补传只用暂存文件里记下的「模型」，不读会话。
 
 用法：
@@ -134,6 +135,17 @@ def _norm(value: str, allowed: list[str], alias: dict, label: str, errs: list[st
     return ""
 
 
+def demote_sections(blocks: list[dict]) -> list[dict]:
+    """更新里的小节降一级，挂在「更新 · 时间」下面（按块处理，不碰代码块里的 #）。
+    模型标识不降级：留给版式识别，和新建一样只有一个。原地修改并返回 blocks。"""
+    for b in blocks:
+        if b["type"] in ("heading_1", "heading_2") and not qa._is_label(b):
+            nt = f"heading_{int(b['type'][-1]) + 1}"
+            b[nt] = b.pop(b["type"])
+            b["type"] = nt
+    return blocks
+
+
 def parse_record(text: str) -> dict:
     text = text.lstrip("﻿")
     m = re.match(r"\s*---[ \t]*\n(.*?)\n---[ \t]*(?:\n|$)(.*)", text, re.S)
@@ -198,6 +210,9 @@ def parse_record(text: str) -> dict:
         errs.append(f"正文过长（{len(body)} 字），上限 {MAX_BODY}：只写结论和要点，不要粘贴日志或代码全文")
     elif not qa._strip_edges(qa.md_to_blocks(body)):  # 版式会去掉首尾的分隔线和空段落，写进去就是空正文
         errs.append("正文为空：只有分隔线，没有内容")
+    elif not qa._take_label(demote_sections(qa.md_to_blocks(body)) if rec["id"] else qa.md_to_blocks(body), "")[0]:
+        # 只有模型标识（可带分隔线）：版式拿走它后正文为空。更新按降级后的块判断（「# ***#  Claude-…***」降一级后就是标识）
+        errs.append("正文为空：只有模型标识，没有内容")
     if errs:
         raise RecordError("记录未保存，请修改后重试：\n- " + "\n- ".join(errs))
 
@@ -383,7 +398,7 @@ def write_local(rid: str, rec: dict, url: str, created: bool, ts: str) -> Path:
     d = local_dir()
     d.mkdir(parents=True, exist_ok=True)
     f = d / f"{rid}.md"
-    who = (rec.get("label") or "").lstrip("# ").strip()
+    who = (rec.get("shown_label", rec.get("label")) or "").lstrip("# ").strip()  # 与页面上的标识一致（upsert 定下）
     meta = (f"> 类型：{rec['type'] or '—'} ｜ 状态：{rec['status'] or '—'} ｜ "
             f"模块：{'、'.join(rec['modules']) or '—'} ｜ " + (f"模型：{who} ｜ " if who else "") + f"Notion：{url}")
     if created or not f.exists():
@@ -429,7 +444,8 @@ def stash(text: str, reason: str, force_new: bool = False, label: str | None = N
 # ───────────────────────── 新建 / 更新 ─────────────────────────
 def resolve_label(rec: dict, from_session: bool = True) -> str:
     """记录的模型标识：字段「模型」优先（parse_record 里已打码）；否则（仅在写入当时）从写这条记录的会话读取；都没有就不加，不猜。
-    注意：子代理、工作流里的代理与主会话共用会话号，从会话读到的是主会话的模型，所以它们要显式写「模型」或写「无」。"""
+    注意：子代理、工作流里的代理与主会话共用会话号（从 Claude Code 里启动的其他程序，如 Codex，也一样），
+    从会话读到的是主会话的模型，所以它们要显式写「模型」或写「无」。"""
     if rec.get("model"):
         return qa.label_from(rec["model"]) or ""
     return qa.session_label(rec.get("session", "")) if from_session else ""
@@ -467,12 +483,8 @@ def upsert(client, rec: dict, force_new: bool = False) -> str:
         title = r["title"]
         if rec["title"]:
             title = (f"{r['num']}. " if r["num"] is not None else "") + f"【{typ}】{rec['title']} · {rec['id']}"
-        body_blocks = qa.md_to_blocks(rec["body"])
-        for b in body_blocks:  # 更新里的小节降一级，挂在「更新 · 时间」下面（按块处理，不碰代码块里的 #）
-            if b["type"] in ("heading_1", "heading_2") and not qa._is_label(b):  # 模型标识不降级：留给版式识别，和新建一样只有一个
-                nt = f"heading_{int(b['type'][-1]) + 1}"
-                b[nt] = b.pop(b["type"])
-                b["type"] = nt
+        body_blocks = demote_sections(qa.md_to_blocks(rec["body"]))
+        rec["shown_label"] = qa._take_label(body_blocks, rec["label"])[1]  # 实际写入的标识（正文开头自带的优先），本地副本写它
         # 与问答页一轮同构的「单元」：空 3 行、分隔线、更新标题、分隔线、（模型标识）、正文、空 3 行、分隔线
         blocks = qa.unit_blocks(qa.text_block("heading_2", f"更新 · {ts}{change}"), body_blocks, rec["label"])
         url = page_url(r["id"])
@@ -514,7 +526,9 @@ def upsert(client, rec: dict, force_new: bool = False) -> str:
     head = header_text(rid, rec["type"], rec["status"], rec["priority"], rec["modules"],
                        rec["files"], rec["refs"], ts, sid)
     # 页首状态段放在第 5 块（前面是空 3 行和分隔线），更新时按前 10 块查找它
-    groups = list(qa.batches(qa.unit_blocks(para(head), qa.md_to_blocks(rec["body"]), rec["label"])))
+    body_blocks = qa.md_to_blocks(rec["body"])
+    rec["shown_label"] = qa._take_label(body_blocks, rec["label"])[1]  # 实际写入的标识（正文开头自带的优先），本地副本写它
+    groups = list(qa.batches(qa.unit_blocks(para(head), body_blocks, rec["label"])))
     page = client.pages.create(parent={"type": "page_id", "page_id": d}, properties=qa.title_prop(title),
                                children=groups[0])
     url = page.get("url") or page_url(page["id"])
@@ -539,6 +553,8 @@ def cmd_file(path: str, dry: bool, force_new: bool) -> None:
     if path != "-" and not Path(path).is_file():
         die(f"文件不存在：{path}")
     text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+    # 统一换行：标准输入不转换 CRLF / CR（文件经 read_text 已转换），解析、暂存、补传看到的是同一份文字
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     try:
         rec = parse_record(text)
     except RecordError as e:

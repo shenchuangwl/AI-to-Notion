@@ -2,7 +2,10 @@
 R2 暂存：字段区里留空的「模型:」与 auto 一样换成写入当时的模型（只改这一行，不跨行），补传（--flush）不读会话也带标识；
 R3 字段「模型」与其他自由文本一样打码：直接写入和暂存后补传得到同一个打码后的标识，本地副本也一样；
 R5 更新：正文开头的模型标识不随小节降级，追加的单元里只有一个标识（正文里的，与新建一致），小节照常降一级；
-R9 正文只有分隔线时与空正文一样拒绝（版式会去掉首尾的分隔线，写进去就是空正文）。"""
+R9 正文只有分隔线时与空正文一样拒绝（版式会去掉首尾的分隔线，写进去就是空正文）；
+R10 读入后先统一换行（标准输入不转换 CRLF）：混有 CRLF 的「模型: auto」暂存时也换成写入当时的模型，整份 CRLF 的记录照常接受；
+R11 本地副本写实际写进 Notion 的模型标识（正文开头自带的优先，与页面一致），暂存文件仍记字段 / 会话定下的模型；
+R12 正文只有模型标识时也拒绝（版式拿走标识后正文为空）。"""
 import contextlib
 import io
 import json
@@ -234,4 +237,111 @@ code, msg = run("--flush")
 assert "x-old.md 内容不合格，已跳过" in msg and old.exists() and len(FR.kids[dirid]) == n, msg
 old.unlink()
 print("R9 只有分隔线的正文 OK")
+
+# R10) 标准输入不转换换行（文件经 read_text 会统一）：读入后先把 CRLF、单独的 CR 统一成 \n，解析、暂存、补传看到同一份文字。
+#      以前字段区混有 CRLF 时「模型: auto\r」这一行暂存时没换成写入当时的模型，补传后没有标识；整份 CRLF 的记录被拒绝
+f = stash_offline("---\n类型: 问题\n标题: 混合换行\r\n模块: 其他\n模型: auto\r\n---\n正文\r\n")
+raw = f.read_bytes().decode("utf-8")
+assert "\r" not in raw and "\n模型: Claude-Claude Opus 5.5 (Thinking)\n" in raw, raw
+session("claude-haiku-5-5", False)   # 补传不读会话
+code, msg = run("--flush")
+session("claude-opus-5-5", True)
+assert code == 0 and "已新建" in msg and not list(PEND.glob("*.md")), msg
+assert labels(FR.kids[newest()]) == [("heading_2", LAB)], labels(FR.kids[newest()])
+CRLF = "---\n类型: 问题\n标题: 整份 CRLF\n模块: 其他\n模型: Claude Opus 5.5\n---\n## 现象与影响\n甲\n\n## 处理\n乙\n"
+want = run("--file", "-", "--dry-run", stdin=CRLF)
+assert want[0] == 0 and want[1].startswith("[校验通过] 新建 ｜ 类型：问题 ｜") and "标题：整份 CRLF ｜" in want[1], want
+for nl in ("\r\n", "\r"):
+    assert run("--file", "-", "--dry-run", stdin=CRLF.replace("\n", nl)) == want, nl   # 与 \n 的结果完全相同
+code, msg = run("--file", "-", stdin=CRLF.replace("\n", "\r\n"))
+assert code == 0 and "已新建" in msg, msg
+rid, pg = r.RID_RE.search(msg).group(0), newest()
+assert [tok(b) for b in FR.kids[pg]] == list("EEES") + ["x"] + list("SEEELEE") + ["H2", "x", "H2", "x"] + list("EEES"), [tok(b) for b in FR.kids[pg]]
+assert [txt(b) for b in FR.kids[pg][9:16]] == ["#  Claude-Claude Opus 5.5", "", "", "现象与影响", "甲", "处理", "乙"], [txt(b) for b in FR.kids[pg]]
+title = next(b for b in FR.kids[os.environ["NOTION_REQ_DIR_ID"]] if b.get("id") == pg)["child_page"]["title"]
+assert title.endswith(f"【问题】整份 CRLF · {rid}") and "\r" not in title + json.dumps(FR.kids[pg]), title
+assert "\r" not in (LOCAL / f"{rid}.md").read_bytes().decode("utf-8")
+print("R10 标准输入的 CRLF OK")
+
+# R11) 本地副本写实际写进 Notion 的模型标识：正文开头自带标识时是正文里的（与页面一致），不是字段「模型」或会话的；
+#      新建、更新、暂存后补传都一样，暂存文件里仍是字段 / 会话定下的模型。正文没有自带标识时本地副本与以前完全一样
+TS = r"\d{4}-\d{2}-\d{2} \d{2}:\d{2} [+-]\d{2}"
+models = lambda s: re.findall(r"模型：(.+?)(?: ｜ |）)", s)   # 本地副本里所有写模型的地方
+code, msg = run("--file", "-", stdin="---\n类型: 问题\n标题: 本地副本无标识\n模块: 其他\n模型: Claude Opus 5.5\n---\n## 现象与影响\n甲\n")
+assert code == 0 and "已新建" in msg, msg
+rid, pg = r.RID_RE.search(msg).group(0), newest()
+code, msg = run("--file", "-", stdin=f"---\n编号: {rid}\n状态: 已解决\n---\n## 本次进展\n乙\n")
+assert code == 0 and "已更新" in msg, msg
+assert labels(FR.kids[pg]) == [("heading_2", "#  Claude-Claude Opus 5.5"), ("heading_2", LAB)], labels(FR.kids[pg])
+local = (LOCAL / f"{rid}.md").read_text(encoding="utf-8")
+assert re.sub(TS, "T", local) == (
+    f"# {rid} · 本地副本无标识\n\n> 类型：问题 ｜ 状态：待处理 ｜ 模块：其他 ｜ 模型：Claude-Claude Opus 5.5 ｜ Notion：https://n/{pg}\n\n"
+    "## 新建 · T（模型：Claude-Claude Opus 5.5）\n\n## 现象与影响\n甲\n"
+    f"\n---\n\n## 更新 · T（类型：问题 ｜ 状态：已解决 ｜ 模块：其他 ｜ 模型：Claude-Claude Opus 5.5 (Thinking) ｜ Notion：{r.page_url(pg)}）\n\n"
+    "## 本次进展\n乙\n"), local
+FB = FABLE[3:]   # 「Claude-Claude Fable 5.2 (Thinking)」
+BODY = f"## ***{FABLE}***\n\n## 现象与影响\n甲\n"
+code, msg = run("--file", "-", stdin="---\n类型: 问题\n标题: 本地副本的模型\n模块: 其他\n模型: Claude Opus 5.5\n---\n" + BODY)
+assert code == 0 and "已新建" in msg, msg
+rid_l, pg_l = r.RID_RE.search(msg).group(0), newest()
+loc = LOCAL / f"{rid_l}.md"
+assert labels(FR.kids[pg_l]) == [("heading_2", FABLE)], labels(FR.kids[pg_l])
+local = loc.read_text(encoding="utf-8")
+assert models(local) == [FB] * 2 and "Opus" not in local, local   # 元信息行、「## 新建 · …（模型：…）」
+code, msg = run("--file", "-", stdin=f"---\n编号: {rid_l}\n模型: Claude Opus 5.5\n---\n## ***{FABLE}***\n\n## 本次进展\n乙\n")
+assert code == 0 and "已更新" in msg and labels(FR.kids[pg_l]) == [("heading_2", FABLE)] * 2, (msg, labels(FR.kids[pg_l]))
+local = loc.read_text(encoding="utf-8")
+assert models(local) == [FB] * 3 and "Opus" not in local, local   # 再加「## 更新 · …（… ｜ 模型：… ｜ …）」
+loc.unlink()   # 本地还没有副本时，更新另起一份：元信息行同样写正文里的
+code, msg = run("--file", "-", stdin=f"---\n编号: {rid_l}\n模型: Claude Opus 5.5\n---\n## ***{FABLE}***\n\n丙\n")
+local = loc.read_text(encoding="utf-8")
+assert code == 0 and "已更新" in msg and models(local) == [FB] and "Opus" not in local, (msg, local)
+real_create = FR.create   # 暂存后补传：暂存文件记的是会话定下的模型（不改成正文里的），补传后页面和本地副本都是正文里的
+FR.create = lambda **k: (_ for _ in ()).throw(ConnectionError("down"))
+code, msg = run("--file", "-", stdin="---\n类型: 问题\n标题: 补传的本地副本\n模块: 其他\n---\n" + BODY)
+FR.create = real_create
+stashed = [x.read_text(encoding="utf-8") for x in PEND.glob("*.md")]
+assert code == 0 and "已暂存" in msg and len(stashed) == 1 and "\n模型: Claude-Claude Opus 5.5 (Thinking)\n" in stashed[0], (msg, stashed)
+code, msg = run("--flush")
+assert code == 0 and "已新建" in msg and not list(PEND.glob("*.md")), msg
+local = (LOCAL / f"{r.RID_RE.search(msg).group(0)}.md").read_text(encoding="utf-8")
+assert labels(FR.kids[newest()]) == [("heading_2", FABLE)] and models(local) == [FB] * 2, (labels(FR.kids[newest()]), local)
+print("R11 本地副本的模型与页面一致 OK")
+
+# R12) 正文只有模型标识（或标识加分隔线）：版式拿走标识后正文为空，与只有分隔线一样拒绝（新建、更新都一样）；标识后面有内容照常接受
+NEWH = "---\n类型: 问题\n标题: 只有模型标识\n模块: 其他\n---\n"
+for body in (f"## ***{FABLE}***", f"## ***{FABLE}***\n\n---", f"{qa.SEP}\n\n## ***{FABLE}***\n\n***\n\n{qa.SEP}"):
+    for head in (NEWH, "---\n编号: BUG-20261217-01\n---\n"):
+        try:
+            r.parse_record(head + body + "\n")
+        except r.RecordError as e:
+            assert "正文为空：只有模型标识，没有内容" in str(e) and "只有分隔线" not in str(e), str(e)
+        else:
+            raise AssertionError(f"只有模型标识的正文不该接受：{head + body!r}")
+assert r.parse_record(NEWH + f"## ***{FABLE}***\n正文\n")["body"] == f"## ***{FABLE}***\n正文"
+n, m0 = len(FR.kids[dirid]), len(FR.kids[pg_l])
+code, msg = run("--file", "-", stdin=NEWH + f"## ***{FABLE}***\n")
+assert code == 2 and "正文为空：只有模型标识，没有内容" in msg and len(FR.kids[dirid]) == n, msg   # 不建页
+code, msg = run("--file", "-", stdin=f"---\n编号: {rid_l}\n---\n## ***{FABLE}***\n\n{qa.SEP}\n")
+assert code == 2 and "只有模型标识" in msg and len(FR.kids[pg_l]) == m0, msg                     # 更新也一样，不追加
+code, msg = run("--file", "-", stdin=NEWH + f"## ***{FABLE}***\n正文\n")
+assert code == 0 and "已新建" in msg and labels(FR.kids[newest()]) == [("heading_2", FABLE)], msg
+assert [tok(b) for b in FR.kids[newest()]][9:] == ["L", "E", "E", "x"] + list("EEES") and txt(FR.kids[newest()][12]) == "正文"
+# 更新的小节先降一级再判断：「# ***#  Claude-…***」降一级后就是模型标识，只有它时同样拒绝、不追加；
+# 新建不降级，一级标题形式的照常是正文
+try:
+    r.parse_record("---\n编号: BUG-20261217-01\n---\n" + f"# ***{FABLE}***\n")
+except r.RecordError as e:
+    assert "正文为空：只有模型标识，没有内容" in str(e), str(e)
+else:
+    raise AssertionError("更新正文只有一级标题形式的模型标识，不该接受")
+assert r.parse_record(NEWH + f"# ***{FABLE}***\n")["body"] == f"# ***{FABLE}***"
+m0 = len(FR.kids[pg_l])
+code, msg = run("--file", "-", stdin=f"---\n编号: {rid_l}\n---\n# ***{FABLE}***\n")
+assert code == 2 and "只有模型标识" in msg and len(FR.kids[pg_l]) == m0, msg
+code, msg = run("--file", "-", stdin=f"---\n编号: {rid_l}\n---\n# ***{FABLE}***\n\n# 本次进展\n乙\n")  # 有内容照常更新
+assert code == 0 and "已更新" in msg, msg
+new = FR.kids[pg_l][m0:]
+assert labels(new) == [("heading_2", FABLE)] and [b["type"] for b in new if txt(b) == "本次进展"] == ["heading_2"], labels(new)
+print("R12 只有模型标识的正文 OK")
 print("test_fixes_rec OK")
